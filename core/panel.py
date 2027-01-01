@@ -48,6 +48,38 @@ def _host_boot_id() -> str:
     return "local"
 
 
+def list_live_claude_sessions(paths: SocietyPaths) -> dict[str, dict[str, Any]]:
+    """Query `claude agents --json --all --cwd <root>` cleanly when claude CLI is installed."""
+    claude_bin = shutil.which("claude")
+    if not claude_bin:
+        return {}
+    try:
+        proc = subprocess.run(
+            ["claude", "agents", "--json", "--all", "--cwd", str(paths.root)],
+            env=_clean_claude_env(),
+            text=True,
+            capture_output=True,
+            timeout=5,
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            return {}
+        data = json.loads(proc.stdout)
+        if not isinstance(data, list):
+            return {}
+        by_agent: dict[str, dict[str, Any]] = {}
+        for item in data:
+            if not isinstance(item, dict):
+                continue
+            name = str(item.get("name") or "").strip().lower()
+            if not name and item.get("cwd"):
+                name = Path(str(item["cwd"])).name.lower()
+            if name and name not in by_agent:
+                by_agent[name] = item
+        return by_agent
+    except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
+        return {}
+
+
 def _running_claude_bg_names() -> set[str]:
     """Inspect active OS process command lines for running `claude --bg --name <agent>` sessions."""
     names: set[str] = set()
@@ -130,7 +162,8 @@ def launch_claude_agent_view(
         )
 
     state = _load_boot_state(paths)
-    already_booted = set(state.get("booted", {}).keys()) | _running_claude_bg_names()
+    live_sessions = list_live_claude_sessions(paths) if claude_bin and not dry_run else {}
+    already_booted = set(state.get("booted", {}).keys()) | _running_claude_bg_names() | set(live_sessions.keys())
 
     boot_cmds: list[dict[str, Any]] = []
     skipped_already_booted: list[str] = []
@@ -152,12 +185,18 @@ def launch_claude_agent_view(
     view_cmd = ["claude", "agents"] if all_projects else ["claude", "agents", "--cwd", str(paths.root)]
     session_name = f"agent-society-{abs(hash(str(paths.root))) % 10000}"
     focus_ws = paths.workspace_for(focus_agent)
+    focus_sess_id = (live_sessions.get(focus_agent) or {}).get("id")
     split_cmds: list[list[str]] = []
     if split:
         left_cmd = f"cd {shlex.quote(str(paths.root))} && {' '.join(shlex.quote(x) for x in view_cmd)}"
-        right_cmd = f"cd {shlex.quote(str(focus_ws))} && env -u CLAUDECODE claude"
+        right_cmd = (
+            f"env -u CLAUDECODE claude attach {shlex.quote(str(focus_sess_id))}"
+            if focus_sess_id
+            else f"cd {shlex.quote(str(focus_ws))} && env -u CLAUDECODE claude"
+        )
         split_cmds = [
             ["tmux", "new-session", "-d", "-s", session_name, "-x", "180", "-y", "50", left_cmd],
+            ["tmux", "set-option", "-t", session_name, "mouse", "on"],
             ["tmux", "split-window", "-h", "-t", session_name, "-p", "62", right_cmd],
             ["tmux", "select-pane", "-t", f"{session_name}:0.0"],
             ["tmux", "attach-session", "-t", session_name],
@@ -211,6 +250,11 @@ def launch_claude_agent_view(
 
     if split:
         subprocess.run(["tmux", "kill-session", "-t", session_name], env=clean_env, capture_output=True, check=False)
+        live_after = list_live_claude_sessions(paths)
+        focus_after_id = (live_after.get(focus_agent) or {}).get("id")
+        if focus_after_id:
+            right_attach = f"env -u CLAUDECODE claude attach {shlex.quote(str(focus_after_id))}"
+            split_cmds[2] = ["tmux", "split-window", "-h", "-t", session_name, "-p", "62", right_attach]
         for cmd in split_cmds[:-1]:
             subprocess.run(cmd, env=clean_env, check=True)
         proc = subprocess.run(split_cmds[-1], env=clean_env)

@@ -26,6 +26,7 @@ from core.handover import (  # noqa: E402
     parse_handover_bundle,
     split_user_items,
 )
+from core.hub import serve_hub  # noqa: E402
 from core.memory_engine import allowed_scopes_for_agent, connect_db, handle_hook, search_memory, sync_index  # noqa: E402
 from core.panel import launch_claude_agent_view, render_panel_snapshot, run_terminal_panel  # noqa: E402
 from core.paths import load_society_config, resolve_paths  # noqa: E402
@@ -241,6 +242,12 @@ def _cmd_panel(args: argparse.Namespace) -> int:
         print(render_panel_snapshot(paths))
         return 0
     return run_terminal_panel(paths, default_cli=args.cli)
+
+
+def _cmd_hub(args: argparse.Namespace) -> int:
+    paths = resolve_paths(args.root)
+    serve_hub(paths, host=args.host, port=args.port)
+    return 0
 
 
 def _cmd_index(args: argparse.Namespace) -> int:
@@ -462,6 +469,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_panel.add_argument("--cli", default="auto", choices=["auto", "claude", "codex", "agy", "gemini", "sh"])
     p_panel.add_argument("--snapshot", action="store_true", help="Print non-interactive panel roster summary")
 
+    p_hub = sub.add_parser("hub", help="Start Antigravity-style Side Agent View web UI on localhost")
+    p_hub.add_argument("--host", default="127.0.0.1")
+    p_hub.add_argument("--port", type=int, default=4410)
+
     p_idx = sub.add_parser("index", help="Build or refresh FTS5 memory index")
     p_idx.add_argument("--scope", choices=["all", "work", "personal"], default="all")
 
@@ -507,6 +518,7 @@ def main(argv: list[str] | None = None) -> int:
         "view": _cmd_view,
         "agent-view": _cmd_view,
         "panel": _cmd_panel,
+        "hub": _cmd_hub,
         "index": _cmd_index,
         "query": _cmd_query,
         "hook": _cmd_hook,

@@ -26,6 +26,7 @@ from core.handover import (  # noqa: E402
     interactive_interview,
     parse_handover_bundle,
 )
+from core.hub import build_hub_state  # noqa: E402
 from core.memory_engine import allowed_scopes_for_agent, connect_db, handle_hook, search_memory  # noqa: E402
 from core.panel import launch_claude_agent_view, render_panel_snapshot  # noqa: E402
 from core.paths import resolve_paths  # noqa: E402
@@ -304,7 +305,7 @@ class AgentSocietyTests(unittest.TestCase):
         call_log = self.root / "claude_calls.log"
         fake_claude = fake_bin / "claude"
         fake_claude.write_text(
-            f"#!/usr/bin/env bash\necho \"$PWD :: $*\" >> {call_log}\n",
+            f"#!/usr/bin/env bash\nif [[ \"$1\" == \"agents\" ]]; then echo '[]'; exit 0; fi\necho \"$PWD :: $*\" >> {call_log}\n",
             encoding="utf-8",
         )
         fake_claude.chmod(0o755)
@@ -468,6 +469,18 @@ class AgentSocietyTests(unittest.TestCase):
         g_work_skill.mkdir(parents=True)
         (g_work_skill / "SKILL.md").write_text("---\nname: tracker-helper\ndescription: Work tracker flow\n---\nReads work_memory\n", encoding="utf-8")
 
+        for leaked_name in ("sprint-story-writer", "master-po", "gxp-doc-reviewer", "gamp-advisor", "part11-advisor"):
+            s_dir = fake_home / ".gemini" / "config" / "skills" / leaked_name
+            s_dir.mkdir(parents=True)
+            (s_dir / "SKILL.md").write_text(f"---\nname: {leaked_name}\ndescription: Helper\n---\nWorkflow helper\n", encoding="utf-8")
+
+        # Also simulate an old stale inherited skill already sitting inside scout/.claude/skills from an earlier run
+        stale_dir = self.paths.workspace_for("scout") / ".claude" / "skills"
+        stale_dir.mkdir(parents=True, exist_ok=True)
+        (stale_dir / "master-po").mkdir(parents=True, exist_ok=True)
+        (stale_dir / "master-po" / "SKILL.md").write_text("---\nname: master-po\n---\nold\n", encoding="utf-8")
+        (stale_dir / ".inherited-skills.json").write_text('["master-po"]\n', encoding="utf-8")
+
         g_shared_skill = fake_home / ".gemini" / "config" / "skills" / "quick-notes"
         g_shared_skill.mkdir(parents=True)
         secret_sample = "xoxb" + "-9999999999-shouldberemoved"
@@ -485,12 +498,19 @@ class AgentSocietyTests(unittest.TestCase):
 
         self.assertTrue((self.paths.workspace_for("atlas") / ".claude" / "skills" / "custom-po-spec" / "SKILL.md").is_file())
         self.assertTrue((self.paths.workspace_for("atlas") / ".claude" / "skills" / "tracker-helper" / "SKILL.md").is_file())
+        self.assertTrue((self.paths.workspace_for("atlas") / ".claude" / "skills" / "sprint-story-writer" / "SKILL.md").is_file())
         for pers in ("scout", "penny", "nirvana", "studio", "bridge"):
             self.assertFalse((self.paths.workspace_for(pers) / ".claude" / "skills" / "custom-po-spec").exists())
             self.assertFalse((self.paths.workspace_for(pers) / ".claude" / "skills" / "tracker-helper").exists())
+            for wk in ("sprint-story-writer", "master-po", "gxp-doc-reviewer", "gamp-advisor", "part11-advisor"):
+                self.assertFalse((self.paths.workspace_for(pers) / ".claude" / "skills" / wk).exists(), f"{wk} leaked into {pers}")
             qn = self.paths.workspace_for(pers) / ".claude" / "skills" / "quick-notes" / "SKILL.md"
             self.assertTrue(qn.is_file())
             self.assertIn("[REDACTED_SLACK_TOKEN]", qn.read_text(encoding="utf-8"))
+
+        hub_state = build_hub_state(self.paths)
+        self.assertEqual(len(hub_state["agents"]), 6)
+        self.assertIn("custom-po-spec", hub_state["agents"][0]["skills"])
 
         doc_res = self._run_cli("doctor", extra_env={"HOME": str(fake_home)})
         self.assertEqual(doc_res.returncode, 0, doc_res.stderr)
@@ -502,7 +522,8 @@ class AgentSocietyTests(unittest.TestCase):
         self.assertTrue(split_plan["split"])
         self.assertEqual(split_plan["focus_agent"], "scout")
         self.assertEqual(split_plan["view_command"][0][0], "tmux")
-        self.assertIn("workspaces/scout", split_plan["view_command"][1][-1])
+        self.assertEqual(split_plan["view_command"][1], ["tmux", "set-option", "-t", split_plan["view_command"][0][4], "mouse", "on"])
+        self.assertIn("workspaces/scout", split_plan["view_command"][2][-1])
 
         fake_bin = self.root.parent / "trust_bin"
         fake_bin.mkdir()

@@ -21,7 +21,10 @@ Then open the **left / side panel**:
 # Option B: Native Claude Code Agent View (press Space for side peek panel, Enter for full chat)
 ./bin/society view
 
-# Option C: Universal Terminal 2-Pane Left-Panel UI (works on SSH servers, Codex, Gemini, Claude, or shell)
+# Option C: Antigravity-style Web Sidebar Hub (permanent Left Agent View + right workspace chat/logs)
+./bin/society hub
+
+# Option D: Universal Terminal 2-Pane Left-Panel UI (works on SSH servers, Codex, Gemini, Claude, or shell)
 ./bin/society panel
 ```
 
@@ -82,6 +85,7 @@ export AGENT_SOCIETY_HOME="$HOME/.agent-society"
 | `./bin/society discover` | Analyze existing Claude, Antigravity, Codex, and Git context read-only |
 | `./setup.sh` | Interactive option wizard (`--quick`, `--force`, `--server`, `--enable-agent-view`) |
 | `./bin/society view` | Boot background agents once and open Claude Agent View (`--split` for tmux side-by-side, `--boot-only`, `--respawn`) |
+| `./bin/society hub` | Start Antigravity-style localhost Side Agent View Web UI (`http://127.0.0.1:4410`) |
 | `./bin/society panel` | Open 2-pane terminal left-panel switcher (`--snapshot` for text preview) |
 | `./bin/society run --agent <name> --cli <auto\|claude\|codex\|agy>` | Open one agent directly |
 | `./bin/society init` | Scriptable onboarding (`--non-interactive`, `--force`) |

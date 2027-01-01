@@ -16,7 +16,10 @@ MAX_SCAN_FILES = 40
 MAX_FILE_BYTES = 65_536
 SKIP_NAME_RE = re.compile(r"(?i)(secret|token|credential|oauth|auth|\.env|settings\.local)")
 WORK_ONLY_SKILL_RE = re.compile(
-    r"(?i)\b(work_memory|work[-_ ]only|scope\s*:\s*work|jira|confluence|erp|lims|qms|hrms|ticket[-_ ]tracker|stakeholder)\b"
+    r"(?i)\b(work_memory|work[-_ ]only|scope\s*:\s*work|sprint|story[-_ ]?writ(?:er|ing)|"
+    r"master[-_ ]?po|agile[-_ ]?po|product[-_ ]?owner|backlog|uat|gxp|gamp|gmp|"
+    r"part[-_ ]?11|21[-_ ]?cfr|pharma|regulatory|audit[-_ ]?trail|csv|"
+    r"validation[-_ ]?review|erp|lims|qms|hrms|jira|confluence|ticket[-_ ]?tracker|stakeholder)\b"
 )
 
 
@@ -342,6 +345,7 @@ def discover_cli_context(
 def discover_skill_sources(
     user_home: Path | None = None,
     cwd: Path | None = None,
+    extra_work_terms: list[str] | None = None,
 ) -> dict[str, Any]:
     """Locate reusable skills across ~/.claude, ~/.agents, ~/.gemini, and sibling workspaces."""
     home = (user_home or Path.home()).expanduser().resolve()
@@ -351,6 +355,10 @@ def discover_skill_sources(
         a: [] for a in ("atlas", "scout", "penny", "nirvana", "studio", "bridge")
     }
     seen_targets: set[tuple[str, str]] = set()
+    extra_re: re.Pattern[str] | None = None
+    clean_terms = [re.escape(t.strip()) for t in (extra_work_terms or []) if len(t.strip()) >= 3]
+    if clean_terms:
+        extra_re = re.compile(r"(?i)\b(?:" + "|".join(clean_terms) + r")\b")
 
     def register(bucket_key: str, skill_dir: Path, target_list: list[dict[str, str]]) -> None:
         skill_md = skill_dir / "SKILL.md"
@@ -362,6 +370,14 @@ def discover_skill_sources(
         seen_targets.add(dedupe)
         target_list.append({"name": skill_dir.name, "path": str(skill_dir)})
 
+    def is_work_skill(name: str, text: str) -> bool:
+        hay = f"{name}\n{name.replace('-', ' ').replace('_', ' ')}\n{text}"
+        if WORK_ONLY_SKILL_RE.search(hay):
+            return True
+        if extra_re is not None and extra_re.search(hay):
+            return True
+        return False
+
     def scan_global_root(root: Path) -> None:
         if not root.is_dir():
             return
@@ -369,7 +385,7 @@ def discover_skill_sources(
             if not d.is_dir() or not (d / "SKILL.md").is_file():
                 continue
             text = _read_safe_text(d / "SKILL.md") or ""
-            if WORK_ONLY_SKILL_RE.search(text):
+            if is_work_skill(d.name, text):
                 register("work", d, work_skills)
             else:
                 register("shared", d, shared_skills)

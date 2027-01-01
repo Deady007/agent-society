@@ -314,11 +314,33 @@ def _sync_workspace_skills(
 
     for target_root in (ws / ".claude" / "skills", ws / ".agents" / "skills"):
         target_root.mkdir(parents=True, exist_ok=True)
+        manifest_path = target_root / ".inherited-skills.json"
+        if manifest_path.is_file():
+            try:
+                prev = json.loads(manifest_path.read_text(encoding="utf-8"))
+                if isinstance(prev, list):
+                    for old_name in prev:
+                        if isinstance(old_name, str) and old_name not in installed:
+                            old_dir = target_root / old_name
+                            if old_dir.is_dir():
+                                shutil.rmtree(old_dir)
+            except (OSError, json.JSONDecodeError):
+                pass
         for skill_name, src_dir in installed.items():
-            if (src_dir.resolve() != (target_root / skill_name).resolve()):
+            if src_dir.resolve() != (target_root / skill_name).resolve():
                 _copy_skill_dir_safe(src_dir, target_root / skill_name)
+        manifest_path.write_text(json.dumps(sorted(installed.keys()), indent=2) + "\n", encoding="utf-8")
 
     return sorted(installed.keys())
+
+
+def _extract_work_terms(cfg: dict[str, Any]) -> list[str]:
+    terms: list[str] = []
+    for r in (cfg.get("user") or {}).get("confidentiality_rules") or []:
+        m = re.search(r"'([^']+)'", str(r))
+        if m:
+            terms.append(m.group(1))
+    return terms
 
 
 def sync_adapters(
@@ -356,7 +378,7 @@ def sync_adapters(
                 shutil.copytree(src_skills, dst_skills, dirs_exist_ok=True)
 
     external_skills = (
-        discover_skill_sources(user_home=user_home, cwd=paths.root)
+        discover_skill_sources(user_home=user_home, cwd=paths.root, extra_work_terms=_extract_work_terms(cfg))
         if inherit_skills
         else None
     )
