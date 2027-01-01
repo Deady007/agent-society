@@ -1,140 +1,134 @@
 # Agent Society
 
-Portable multi-agent harness with isolated **work vs personal** workspaces, persistent **SQLite FTS5 memory**, **automatic existing-CLI memory analysis**, **interactive option-picker `/interview` onboarding**, **CLI-to-server handover prompts**, **Claude Left-Panel Agent View**, and a **universal terminal left-panel UI** across **Claude Code (`claude`)**, **OpenAI Codex CLI (`codex`)**, **Antigravity (`agy`)**, and **shared Linux server CLIs**.
+A simple, private **6-agent AI workspace** (`Python 3.11+` standard library only — zero `pip` or `npm` installs). It keeps **work** and **personal** memory strictly apart and works smoothly in **Antigravity (`agy`)**, **Claude Code (`claude`)**, **Codex CLI (`codex`)**, and **SSH terminals**.
 
-## 2-Step Quick Start
+---
 
+## Direct Setup Steps
+
+### 1. Clone the Repo
 ```bash
 git clone https://github.com/Deady007/agent-society.git
 cd agent-society
-claude                # Or run `agy .`, `codex`, or `./setup.sh` in terminal
 ```
 
-Opening the repo in **Antigravity (`agy`)** or **Claude Code (`claude`)** triggers CLI-native discovery automatically — or invoke **`/interview`** / **`/setup`** anytime for interactive option pickers (`ask_question` in `agy`, `AskUserQuestion` in `claude`).
-
-Then launch the **CLI-appropriate Agent View** (auto-detected from environment or `--cli`):
-
-```bash
-# Auto-adapts: opens `agy agentview` under Antigravity, `claude agents` under Claude, or terminal panel elsewhere
-./bin/society view
-
-# Antigravity native Agent View or Web Hub sidebar:
-./bin/society view --cli agy       # runs `agy agentview` (`--split` opens `agy --hub`)
-
-# Claude Code side-by-side tmux split (left = Agent View, right = active agent chat):
-./bin/society view --split
-
-# Universal localhost Web Sidebar Hub or Terminal 2-Pane Left Panel:
-./bin/society hub
-./bin/society panel
-```
-
-- **Ready-to-Go Skills (`workspaces/<agent>/.claude/skills/` & `.agents/skills/`):** Each agent receives built-in workflow skills (`daily-plan`, `eod-wrap`, `story-writing`, `draft-comms`, `career-prep`, `budget-runway`, `study-map`, `creator-pipeline`, `cli-sync`) AND inherits your existing compatible skills from `~/.claude/skills/`, `~/.agents/skills/`, `~/.gemini/config/skills/`, and sibling workspaces (strictly keeping work-only skills locked inside `atlas`). Pass `--no-inherit-skills` to use built-in skills only.
-
-## Auto-Discovery + Option-Picker Interview
-
-When setting up inside **Claude Code** or **Antigravity**:
-
-1. **Reads existing CLI context safely (read-only):** `./bin/society discover` checks non-secret Markdown and config files across `~/.claude/`, `~/.gemini/`, `~/.codex/`, and `Git` (never secret files, always scrubbing token patterns) to pre-fill your name, timezone, style, active work hints, personal goals, and existing subagents.
-2. **Prompts with native UI options instead of raw text walls:** `.claude/skills/interview/SKILL.md` (`/interview`), `.claude/skills/setup/SKILL.md` (`/setup`), and `SessionStart` hooks instruct the assistant to use `AskUserQuestion` (Claude Code) or `ask_question` (Antigravity) so you pick detected defaults or type custom answers in `Other` right below the prompt bar.
-3. **Saves in one clean command:** Joins multi-item values with `;` so commas inside sentences stay intact, writes isolated workspaces, verifies with `./bin/society doctor`, and pre-boots `view --boot-only`.
-
-## The 6 Isolated Agents
-
-| Agent | Scope | Focus |
-| :--- | :--- | :--- |
-| `atlas` | `work` | Daily planning, stakeholder updates, work deliverables, work MCP tools |
-| `scout` | `personal` | Job search, confidential resume prep, mock interviews |
-| `penny` | `personal` | Monthly budget, emergency runway, debt payoff, local CSV summaries |
-| `nirvana` | `personal` | Reading queue, mental models, visual study guides |
-| `studio` | `personal` | Content formats, daily learning logs, public-safe storytelling |
-| `bridge` | `personal` | Cross-CLI adapters (`CLAUDE.md`, `AGENTS.md`, `.mcp.json`, `.codex/config.toml`) & strict isolation |
-
-## Safety Guarantees
-
-- **Safe Reruns:** Running `setup`, `init`, or `import-handover` never overwrites an existing setup or `workspaces/*/ops/NOW.md` unless you explicitly pass `--force`.
-- **Safe Global Settings:** If `~/.claude/settings.json` has invalid JSON (for example a trailing comma), `--enable-agent-view` stops with an error instead of replacing your file. Global Agent View defaults to **No**.
-- **No Duplicate `view` Sessions:** `./bin/society view` tracks booted agents per host session so rerunning `view` does not spawn duplicates (use `--respawn` to force a fresh spawn).
-- **Clean Errors:** Common mistakes (`run` before `setup`, `view` before `setup`, `panel` without a terminal, or closed stdin) print a concise error message with no Python traceback.
-
-## Claude Code Agent View & Worktree Isolation
-
-- Every generated `.claude/settings.json` sets `"worktree": {"bgIsolation": "none"}` so `claude --bg` sessions edit their real `workspaces/<agent>/` directory instead of creating git worktrees that miss gitignored workspaces.
-- Both `SessionStart`, `UserPromptSubmit`, and `PostToolUse` hooks natively return Claude Code's `hookSpecificOutput.additionalContext` (`--client claude`) AND Antigravity's `injectSteps` (`--client antigravity`).
-- Only pass `--enable-agent-view` if you want plain `claude` to open Agent View globally across all projects (`defaultToAgentsView=true` in `~/.claude/settings.json`).
-- Want only 1–2 background agents running to conserve quota? Run `./bin/society view --agents atlas,scout`.
-
-## Shared Server Setup & Handover From Another CLI
-
-When moving context from your normal laptop CLI to another machine or a shared Linux server:
-
-```bash
-# 1. Print the handover prompt and run it inside your current CLI:
-./bin/society handover-prompt
-
-# 2. On the shared server (isolated per Linux user via AGENT_SOCIETY_HOME):
-export AGENT_SOCIETY_HOME="$HOME/.agent-society"
-./bin/society import-handover handover.md --allow-redaction
-./bin/society doctor
-./bin/society panel
-```
-
-- **Built-In Dashboard, Notice Board & Slash Commands (`/dashboard`, `/board`, `/tasks`, `/integrations`):** Manage unified checklists (`ops/NOW.md`), scoped Notice Board pins (`state/board.json`), FTS5 search, and Bridge MCP connectors from inside any CLI via `/dashboard` / `/board` / `/tasks`, terminal keyboard shortcuts (`./bin/society dash`), or the 4-tab Web Dashboard (`./bin/society hub`).
-
-## Documentation Index
-
-Deep-dive docs live under `docs/` and CLI root guides:
-- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — 6-agent architecture, FTS5 scoping, and module map
-- **[docs/CLI_COMPATIBILITY.md](docs/CLI_COMPATIBILITY.md)** — Native parity across `agy`, `claude`, `codex`, and server shells
-- **[docs/AGENTS_CATALOG.md](docs/AGENTS_CATALOG.md)** — Role playbooks, built-in skills, and guardrails per agent
-- **[docs/SKILLS_AND_MEMORY.md](docs/SKILLS_AND_MEMORY.md)** — Discovery noise filtering, safe skill inheritance, and recall
-- **[docs/REFERENCED_REPOS.md](docs/REFERENCED_REPOS.md)** — Linking existing sibling repos (`--link-existing`) and `referenced_repos`
-- Root guides: **[GEMINI.md](GEMINI.md)** (`agy`) · **[CLAUDE.md](CLAUDE.md)** (`claude`) · **[AGENTS.md](AGENTS.md)** (`codex`)
-
-## Linking Existing Workspaces & Referenced Repos
-
-Already maintain `~/atlas`, `~/scout`, or separate codebase/notes repositories?
-- **Auto-link existing sibling workspaces during setup:** `./bin/society init --non-interactive --link-existing` (never overwrites existing `ops/NOW.md`, `GEMINI.md`, or `Hub.md` without `--force`).
-- **Link a primary workspace or extra referenced repo anytime:**
+### 2. Run Setup (Pick Your CLI)
+- **Antigravity (`agy`) or Claude Code (`claude`):**
+  Open the folder (`agy .` or `claude`) and type **`/setup`** (or **`/interview`**).
+  It inspects safe local CLI context (`--discover`), pre-fills options right under your prompt bar (`ask_question` / `AskUserQuestion`), and saves everything cleanly.
+- **Terminal / SSH / Codex (`codex`):**
   ```bash
-  ./bin/society link --agent atlas --repo ~/atlas --primary
-  ./bin/society link --agent atlas --repo ~/work/api-service
-  ./bin/society link --list
-  ./bin/society unlink --agent atlas --repo ~/work/api-service
+  ./setup.sh            # Interactive numbered setup
+  # OR fast defaults:
+  ./setup.sh --quick
   ```
-- Referenced repo docs stay strictly isolated inside that agent's FTS5 scope (`atlas` stays separated from `personal` agents).
+- **On a shared Linux server (per-user isolation):**
+  ```bash
+  export AGENT_SOCIETY_HOME="$HOME/.agent-society"
+  ```
+- **Already have `~/atlas` or existing workspace repos?**
+  Choose **Link existing workspace** during setup (or pass `--link-existing`). Your existing `ops/NOW.md`, `GEMINI.md`, and `git`-tracked skills are preserved untouched.
 
-## CLI Command Reference
+### 3. Open the Sidebar, Dashboard, or Slash Commands
+- **Antigravity (`agy`):** `./bin/society view --cli agy` (`agy agentview`), press **`Alt + [`** inside `agy`, or run `agy --hub`
+- **Claude Code (`claude`):** `./bin/society view --split` (pinned `tmux` sidebar + chat), or `./bin/society view` (`Space` for side peek)
+- **Built-in 4-Tab Web Dashboard (`http://127.0.0.1:4410`):** `./bin/society hub`
+- **Terminal Keyboard Dashboard (`SSH` / `Codex`):** `./bin/society dash` (`1-4` tabs, `a` add, `x` toggle, `p` promote pin, `f` scope, `q` quit)
+- **Slash Commands Inside Any Chat:** **`/dashboard`** · **`/board`** · **`/tasks`** · **`/integrations`**
+
+---
+
+## The 6 Agents
+
+| Agent | Scope | What It Owns |
+| :--- | :--- | :--- |
+| `atlas` | `work` | Daily planning, bug/story specs, status updates, work MCP connectors |
+| `scout` | `personal` | Job search, resumes (zero employer/client names), interview prep |
+| `penny` | `personal` | Monthly budget, debt payoff, emergency runway, local CSV summaries |
+| `nirvana` | `personal` | Reading queue, mental models, visual study notes |
+| `studio` | `personal` | Content hooks, daily learning logs, public-safe drafts |
+| `bridge` | `personal` | Syncs CLI configs (`CLAUDE.md`, `AGENTS.md`, `.mcp.json`, `.codex/`) & checks integrations after `atlas` boots |
+
+---
+
+## Test the Outputs Checklist
+
+Run these checks after setup to verify everything works end to end:
+
+- [ ] **1. Automated Test Suite Passes**
+  ```bash
+  python3 -m unittest discover -s tests -p "test_*.py" -v
+  ```
+  *Expected:* `Ran 14 tests ... OK` with zero failures or errors.
+
+- [ ] **2. Config, Skills & Secrets Health Check (`doctor`)**
+  ```bash
+  ./bin/society doctor
+  ```
+  *Expected:* `"ok": true`, `"onboarded": true`, `"checked_adapter_files": 30`, `"issues": []`, `"secret_findings_in_workspaces": []`.
+
+- [ ] **3. Built-In Dashboard Snapshot Works**
+  ```bash
+  ./bin/society dash --snapshot
+  ```
+  *Expected:* Prints `AGENT SOCIETY DASHBOARD`, lists all enabled agents with open task counts, active Notice Board pins, and Bridge MCP counts.
+
+- [ ] **4. Notice Board & Work-vs-Personal Isolation Work**
+  ```bash
+  ./bin/society board --add --title "Verify release checklist" --category urgent --owner atlas
+  ./bin/society query "Verify release checklist" --scope personal
+  ./bin/society query "Verify release checklist" --scope work
+  ```
+  *Expected:* `--scope personal` returns `"count": 0` (work cards stay hidden from personal agents), while `--scope work` returns `"count": 1`. Clean up the test pin afterward with `./bin/society board --done <id>`.
+
+- [ ] **5. Tasklist & `ops/NOW.md` Sync Works**
+  ```bash
+  ./bin/society tasks --agent atlas --add "Smoke test task"
+  ./bin/society tasks --scope work --agent atlas --json
+  ```
+  *Expected:* Appends `- [ ] Smoke test task` inside `atlas`'s `ops/NOW.md`, and `./bin/society tasks --done <id>` flips it to `[x]`.
+
+- [ ] **6. Integrations & Linked Repos Check Cleanly**
+  ```bash
+  ./bin/society integrations
+  ./bin/society link --list
+  ```
+  *Expected:* Lists connected `work` vs `personal` MCP connector names without printing tokens or URLs, and shows any `--primary` workspace or `referenced_repos`.
+
+- [ ] **7. CLI-Adaptive Agent View & Boot Order Verify**
+  ```bash
+  ./bin/society view --dry-run
+  ```
+  *Expected:* Under `agy`, `"view_command"` resolves to `["agy", "agentview"]`. Under `claude`, `boot_commands` lists `atlas` first and `bridge` last (`after atlas`).
+
+- [ ] **8. Slash Commands & Web Hub Verify**
+  - Open `./bin/society hub` at `http://127.0.0.1:4410` and switch tabs (`1` Overview, `2` Tasklist, `3` Notice Board, `4` Memory & Bridge).
+  - Inside `agy` or `claude`, type `/dashboard`, `/board`, `/tasks`, or `/integrations` and confirm scoped output returns cleanly.
+
+---
+
+## Safety Rules
+
+- **Safe Reruns:** `setup`, `init`, and `import-handover` never overwrite existing `ops/NOW.md`, `GEMINI.md`, or `git`-tracked custom skills unless you pass `--force`.
+- **Safe Global Settings:** `--enable-agent-view` aborts cleanly if `~/.claude/settings.json` has invalid JSON (never overwrites your file), and defaults to **No**. Explicit `--cli claude` never modifies `~/.gemini`.
+- **Secret Hygiene:** `config/society.json`, `config/mcp_registry.json`, `workspaces/`, and `state/` are gitignored, and common API tokens are automatically scrubbed before indexing or Notice Board storage.
+
+---
+
+## Everyday Commands & Docs
 
 | Command | Purpose |
 | :--- | :--- |
-| `./bin/society discover` | Analyze existing Claude, Antigravity, Codex, Git, and sibling repos read-only |
-| `./setup.sh` | Interactive option wizard (`--quick`, `--force`, `--cli`, `--link-existing`, `--server`) |
-| `./bin/society view` | CLI-native Agent View (`agy agentview`, `claude agents`, `--split`, `--cli hub`) |
-| `./bin/society hub` | Open unified 4-tab Web Dashboard + Side Agent View (`http://127.0.0.1:4410`) |
-| `./bin/society dash` | Open inbuilt terminal dashboard (`1-4` tabs, `a` add, `x` toggle, `p` promote, `--snapshot`) |
-| `./bin/society tasks` | Manage Markdown tasks in `ops/NOW.md` (`--add`, `--done`, `--reopen`, `--scope`) |
-| `./bin/society board` | Manage scoped Virtual Notice Board pins (`--add`, `--move`, `--promote`, `--done`) |
-| `./bin/society integrations` | Inspect Bridge MCP connectors matrix across `work` and `personal` scopes |
-| `./bin/society panel` | Open 2-pane terminal left-panel switcher (`--snapshot` for text preview) |
-| `./bin/society run --agent <name> --cli <auto\|agy\|claude\|codex>` | Open one agent directly |
-| `./bin/society init` | Scriptable onboarding (`--non-interactive`, `--cli`, `--link-existing`, `--install-agy`, `--force`) |
-| `./bin/society link` / `unlink` | Attach or remove a `--primary` workspace override or `referenced_repos` |
-| `./bin/society handover-prompt` | Print the universal CLI-to-server handover prompt |
-| `./bin/society import-handover <file>` | Import handover JSON/Markdown (`--allow-redaction`, `--force`) |
-| `./bin/society adapters` | Regenerate Claude, Codex, and Antigravity bindings (`--install-agy`) |
-| `./bin/society query "<terms>" --scope <work\|personal>` | Search isolated FTS5 memory |
-| `./bin/society doctor` | Validate adapters, linked repos, `bgIsolation`, and secret hygiene |
-| `./bin/society sync-git --repo <path>` | Sync clean per-agent branches into a private git repo |
+| `./bin/society view` | Open native Agent View (`agy agentview`, `claude agents`, `--split` tmux view, or `panel`) |
+| `./bin/society hub` | Open 4-tab Browser Dashboard + Multi-CLI Agent View (`http://127.0.0.1:4410`) |
+| `./bin/society dash` | Interactive curses dashboard (`--snapshot` for text summary) |
+| `./bin/society tasks` / `board` | Manage `ops/NOW.md` checkboxes and scoped Notice Board cards |
+| `./bin/society integrations` | Show `Bridge` MCP connectors across `work` and `personal` |
+| `./bin/society link` / `unlink` | Attach `--primary` existing workspace or extra `referenced_repos` |
+| `./bin/society query "<terms>"` | Search isolated SQLite FTS5 memory (`--scope work\|personal`) |
+| `./bin/society handover-prompt` | Print prompt to export context from one CLI into a server/new laptop |
+| `./bin/society sync-git --repo <path>` | Back up clean per-agent branches into a private git repository |
 
-## Running Tests
-
-```bash
-python3 -m unittest discover -s tests -p "test_*.py" -v
-```
-
-## Security Model
-
-- `config/society.json`, `config/mcp_registry.json`, `workspaces/`, and `state/` stay gitignored.
-- Work MCP tokens and `state/memory/work-projects.md` are never exposed to `personal` workspaces.
-- `core/secret_guard.py` scrubs common token patterns before indexing or handover import and blocks raw secret leaks during `doctor` and `sync-git`.
+**Further Reading:**
+- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** · **[docs/CLI_COMPATIBILITY.md](docs/CLI_COMPATIBILITY.md)** · **[docs/AGENTS_CATALOG.md](docs/AGENTS_CATALOG.md)** · **[docs/SKILLS_AND_MEMORY.md](docs/SKILLS_AND_MEMORY.md)** · **[docs/REFERENCED_REPOS.md](docs/REFERENCED_REPOS.md)**
+- CLI guides: **[GEMINI.md](GEMINI.md)** (`agy`) · **[CLAUDE.md](CLAUDE.md)** (`claude`) · **[AGENTS.md](AGENTS.md)** (`codex`)
