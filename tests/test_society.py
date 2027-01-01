@@ -545,6 +545,9 @@ class AgentSocietyTests(unittest.TestCase):
         self.assertEqual(split_plan["focus_agent"], "scout")
         self.assertEqual(split_plan["view_command"][0][0], "tmux")
         self.assertEqual(split_plan["view_command"][1], ["tmux", "set-option", "-t", split_plan["view_command"][0][4], "mouse", "on"])
+        self.assertIn("-l", split_plan["view_command"][2])
+        self.assertIn("62%", split_plan["view_command"][2])
+        self.assertNotIn("-p", split_plan["view_command"][2])
         self.assertIn("workspaces/scout", split_plan["view_command"][2][-1])
 
         fake_bin = self.root.parent / "trust_bin"

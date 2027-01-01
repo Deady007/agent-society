@@ -749,7 +749,16 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("\nCancelled.", file=sys.stderr)
         return 130
-    except (ValueError, FileNotFoundError, FileExistsError, RuntimeError, EOFError, json.JSONDecodeError, OSError) as exc:
+    except (
+        ValueError,
+        FileNotFoundError,
+        FileExistsError,
+        RuntimeError,
+        EOFError,
+        json.JSONDecodeError,
+        OSError,
+        subprocess.CalledProcessError,
+    ) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 1
 

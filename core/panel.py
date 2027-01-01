@@ -69,15 +69,34 @@ def _host_boot_id() -> str:
     return "local"
 
 
+def _has_external_workspaces(paths: SocietyPaths, cfg: dict[str, Any]) -> bool:
+    root_res = paths.root.resolve()
+    for agent in enabled_agents(cfg):
+        ws_res = paths.workspace_for(agent, cfg).resolve()
+        if ws_res != root_res and root_res not in ws_res.parents:
+            return True
+    return False
+
+
+def _tmux_split_cmd(session_name: str, right_cmd: str) -> list[str]:
+    return ["tmux", "split-window", "-h", "-t", session_name, "-l", "62%", right_cmd]
+
+
 def list_live_claude_sessions(paths: SocietyPaths, include_all: bool = False) -> dict[str, dict[str, Any]]:
-    """Query `claude agents --json [--all] --cwd <root>` cleanly when claude CLI is installed."""
+    """Query `claude agents --json [--all]` cleanly when claude CLI is installed."""
     claude_bin = shutil.which("claude")
     if not claude_bin:
         return {}
+    cfg = load_society_config(paths)
+    has_external = _has_external_workspaces(paths, cfg)
+    root_res = paths.root.resolve()
+    expected_by_cwd = {str(paths.workspace_for(a, cfg).resolve()): a for a in enabled_agents(cfg)}
+
     cmd = ["claude", "agents", "--json"]
     if include_all:
         cmd.append("--all")
-    cmd.extend(["--cwd", str(paths.root)])
+    if not has_external:
+        cmd.extend(["--cwd", str(paths.root)])
     try:
         proc = subprocess.run(
             cmd,
@@ -95,9 +114,20 @@ def list_live_claude_sessions(paths: SocietyPaths, include_all: bool = False) ->
         for item in data:
             if not isinstance(item, dict):
                 continue
-            name = str(item.get("name") or "").strip().lower()
-            if not name and item.get("cwd"):
-                name = Path(str(item["cwd"])).name.lower()
+            cwd_raw = str(item.get("cwd") or "").strip()
+            cwd_res_str = ""
+            if cwd_raw:
+                try:
+                    cwd_res = Path(cwd_raw).resolve()
+                    cwd_res_str = str(cwd_res)
+                    in_root = cwd_res == root_res or root_res in cwd_res.parents
+                    if cwd_res_str not in expected_by_cwd and not in_root:
+                        continue
+                except OSError:
+                    continue
+            name = expected_by_cwd.get(cwd_res_str) or str(item.get("name") or "").strip().lower()
+            if not name and cwd_raw:
+                name = Path(cwd_raw).name.lower()
             if name and name not in by_agent:
                 by_agent[name] = item
         return by_agent
@@ -263,12 +293,13 @@ def launch_claude_agent_view(
                 }
             )
 
-    view_cmd = ["claude", "agents"] if all_projects else ["claude", "agents", "--cwd", str(paths.root)]
+    view_cmd = ["claude", "agents"] if (all_projects or _has_external_workspaces(paths, cfg)) else ["claude", "agents", "--cwd", str(paths.root)]
     session_name = f"agent-society-{abs(hash(str(paths.root))) % 10000}"
     focus_ws = paths.workspace_for(focus_agent, cfg)
     focus_sess_id = (live_sessions.get(focus_agent) or {}).get("id")
     split_cmds: list[list[str]] = []
     if split:
+        cols, rows = shutil.get_terminal_size((180, 50))
         left_cmd = f"cd {shlex.quote(str(paths.root))} && {' '.join(shlex.quote(x) for x in view_cmd)}"
         right_cmd = (
             f"env -u CLAUDECODE claude attach {shlex.quote(str(focus_sess_id))}"
@@ -276,14 +307,15 @@ def launch_claude_agent_view(
             else f"cd {shlex.quote(str(focus_ws))} && env -u CLAUDECODE claude"
         )
         split_cmds = [
-            ["tmux", "new-session", "-d", "-s", session_name, "-x", "180", "-y", "50", left_cmd],
+            ["tmux", "new-session", "-d", "-s", session_name, "-x", str(max(cols, 120)), "-y", str(max(rows, 36)), left_cmd],
             ["tmux", "set-option", "-t", session_name, "mouse", "on"],
-            ["tmux", "split-window", "-h", "-t", session_name, "-p", "62", right_cmd],
+            _tmux_split_cmd(session_name, right_cmd),
             ["tmux", "select-pane", "-t", f"{session_name}:0.0"],
             ["tmux", "attach-session", "-t", session_name],
         ]
 
     plan: dict[str, Any] = {
+        "cli": "claude",
         "claude_installed": bool(claude_bin),
         "tmux_installed": bool(tmux_bin),
         "split": split,
@@ -332,11 +364,13 @@ def launch_claude_agent_view(
 
     if split:
         subprocess.run(["tmux", "kill-session", "-t", session_name], env=clean_env, capture_output=True, check=False)
-        live_after = list_live_claude_sessions(paths)
-        focus_after_id = (live_after.get(focus_agent) or {}).get("id")
+        live_after = list_live_claude_sessions(paths, include_all=True)
+        focus_entry = live_after.get(focus_agent) or {}
+        focus_state = str(focus_entry.get("state") or "").lower()
+        focus_after_id = focus_entry.get("id") if focus_state not in {"stopped", "exited", "killed"} else None
         if focus_after_id:
             right_attach = f"env -u CLAUDECODE claude attach {shlex.quote(str(focus_after_id))}"
-            split_cmds[2] = ["tmux", "split-window", "-h", "-t", session_name, "-p", "62", right_attach]
+            split_cmds[2] = _tmux_split_cmd(session_name, right_attach)
         for cmd in split_cmds[:-1]:
             subprocess.run(cmd, env=clean_env, check=True)
         proc = subprocess.run(split_cmds[-1], env=clean_env)
