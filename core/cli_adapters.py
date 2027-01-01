@@ -6,6 +6,7 @@ import json
 import re
 import shlex
 import shutil
+import subprocess
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -489,11 +490,35 @@ def _sync_workspace_skills(
             pass
         return set()
 
+    def _git_tracked_skills(root_dir: Path) -> set[str]:
+        if not (ws / ".git").exists() or not root_dir.is_dir():
+            return set()
+        try:
+            rel = root_dir.relative_to(ws)
+            proc = subprocess.run(
+                ["git", "-C", str(ws), "ls-files", str(rel)],
+                text=True,
+                capture_output=True,
+                timeout=3,
+                check=False,
+            )
+            if proc.returncode != 0:
+                return set()
+            tracked: set[str] = set()
+            rel_parts_len = len(rel.parts)
+            for line in proc.stdout.splitlines():
+                parts = Path(line.strip()).parts
+                if len(parts) > rel_parts_len:
+                    tracked.add(parts[rel_parts_len])
+            return tracked
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return set()
+
     claude_root = ws / ".claude" / "skills"
     agents_root = ws / ".agents" / "skills"
     prev_by_root = {
-        claude_root: _read_managed(claude_root / ".inherited-skills.json"),
-        agents_root: _read_managed(agents_root / ".inherited-skills.json"),
+        claude_root: _read_managed(claude_root / ".inherited-skills.json") - _git_tracked_skills(claude_root),
+        agents_root: _read_managed(agents_root / ".inherited-skills.json") - _git_tracked_skills(agents_root),
     }
 
     # Preserve pre-existing custom/unmanaged workspace skills (e.g. linked ~/atlas/.agents/skills/*)
