@@ -691,6 +691,23 @@ class AgentSocietyTests(unittest.TestCase):
         (existing_atlas / "ops").mkdir(parents=True)
         custom_now = "# Active Right Now\n- Keep custom linked atlas priority task\n"
         (existing_atlas / "ops" / "NOW.md").write_text(custom_now, encoding="utf-8")
+        custom_story_skill = existing_atlas / ".agents" / "skills" / "story-writing"
+        custom_story_skill.mkdir(parents=True)
+        custom_skill_text = "---\nname: story-writing\ndescription: Custom linked PO method\n---\n# Custom Team Method\nKeep my customized skill intact.\n"
+        (custom_story_skill / "SKILL.md").write_text(custom_skill_text, encoding="utf-8")
+
+        # Verify explicit --cli claude does NOT install ~/.gemini/config even when ~/.gemini exists
+        claude_no_agy_root = self.root.parent / "claude_no_agy_root"
+        claude_no_agy_home = self.root.parent / "claude_no_agy_home"
+        (claude_no_agy_home / ".gemini").mkdir(parents=True)
+        res_explicit_claude = hydrate_society(
+            resolve_paths(claude_no_agy_root),
+            {"user": {"display_name": "Sam"}, "work": {"summary": "PO"}},
+            primary_cli="claude",
+            user_home=claude_no_agy_home,
+        )
+        self.assertEqual(res_explicit_claude["onboarded"], True)
+        self.assertFalse((claude_no_agy_home / ".gemini" / "config" / "agents").exists())
 
         # Simulate unmanaged ~/.gemini/config files that must NOT be overwritten when force=False
         unmanaged_agent = fake_home / ".gemini" / "config" / "agents" / "atlas" / "agent.md"
@@ -715,8 +732,13 @@ class AgentSocietyTests(unittest.TestCase):
         )
         self.assertEqual(res_init.returncode, 0, res_init.stderr)
 
-        # Custom NOW.md preserved; adapters written; unmanaged agy agent & personal-memory untouched
+        # Custom NOW.md & custom local skills preserved; adapters written; unmanaged agy agent & personal-memory untouched
         self.assertEqual((existing_atlas / "ops" / "NOW.md").read_text(encoding="utf-8"), custom_now)
+        self.assertEqual((custom_story_skill / "SKILL.md").read_text(encoding="utf-8"), custom_skill_text)
+        self.assertEqual(
+            (existing_atlas / ".claude" / "skills" / "story-writing" / "SKILL.md").read_text(encoding="utf-8"),
+            custom_skill_text,
+        )
         self.assertTrue((existing_atlas / "CLAUDE.md").is_file())
         self.assertTrue((existing_atlas / "AGENTS.md").is_file())
         self.assertEqual(unmanaged_agent.read_text(encoding="utf-8"), "# My Hand-Written Agent\n")

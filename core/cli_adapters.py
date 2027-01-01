@@ -390,26 +390,63 @@ def _sync_workspace_skills(
     for src_d in skill_sources:
         installed[src_d.name] = src_d
 
-    for target_root in (ws / ".claude" / "skills", ws / ".agents" / "skills"):
-        target_root.mkdir(parents=True, exist_ok=True)
-        manifest_path = target_root / ".inherited-skills.json"
-        if manifest_path.is_file():
-            try:
-                prev = json.loads(manifest_path.read_text(encoding="utf-8"))
-                if isinstance(prev, list):
-                    for old_name in prev:
-                        if isinstance(old_name, str) and old_name not in installed:
-                            old_dir = target_root / old_name
-                            if old_dir.is_dir():
-                                shutil.rmtree(old_dir)
-            except (OSError, json.JSONDecodeError):
-                pass
-        for skill_name, src_dir in installed.items():
-            if src_dir.resolve() != (target_root / skill_name).resolve():
-                _copy_skill_dir_safe(src_dir, target_root / skill_name)
-        manifest_path.write_text(json.dumps(sorted(installed.keys()), indent=2) + "\n", encoding="utf-8")
+    def _read_managed(manifest_path: Path) -> set[str]:
+        if not manifest_path.is_file():
+            return set()
+        try:
+            prev = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if isinstance(prev, list):
+                return {str(x) for x in prev if isinstance(x, str)}
+        except (OSError, json.JSONDecodeError):
+            pass
+        return set()
 
-    return sorted(installed.keys())
+    claude_root = ws / ".claude" / "skills"
+    agents_root = ws / ".agents" / "skills"
+    prev_by_root = {
+        claude_root: _read_managed(claude_root / ".inherited-skills.json"),
+        agents_root: _read_managed(agents_root / ".inherited-skills.json"),
+    }
+
+    # Preserve pre-existing custom/unmanaged workspace skills (e.g. linked ~/atlas/.agents/skills/*)
+    # instead of overwriting them with built-in generic copies, and mirror them across CLI roots.
+    local_unmanaged: dict[str, Path] = {}
+    for root_dir in (agents_root, claude_root):
+        if not root_dir.is_dir():
+            continue
+        prev_managed = prev_by_root[root_dir]
+        for cand in sorted(root_dir.iterdir()):
+            if cand.is_dir() and (cand / "SKILL.md").is_file() and cand.name not in prev_managed:
+                local_unmanaged.setdefault(cand.name, cand)
+
+    effective_sources = dict(installed)
+    effective_sources.update(local_unmanaged)
+
+    for target_root in (claude_root, agents_root):
+        target_root.mkdir(parents=True, exist_ok=True)
+        prev_managed = prev_by_root[target_root]
+        for old_name in sorted(prev_managed):
+            if old_name not in effective_sources:
+                old_dir = target_root / old_name
+                if old_dir.is_dir():
+                    shutil.rmtree(old_dir)
+
+        new_managed: list[str] = []
+        for skill_name, src_dir in effective_sources.items():
+            dst_dir = target_root / skill_name
+            dst_has_skill = dst_dir.is_dir() and (dst_dir / "SKILL.md").is_file()
+            is_local_owner = dst_has_skill and skill_name not in prev_managed
+            if is_local_owner:
+                # Never overwrite or claim ownership of an existing unmanaged local skill.
+                continue
+            if src_dir.resolve() != dst_dir.resolve():
+                _copy_skill_dir_safe(src_dir, dst_dir)
+            new_managed.append(skill_name)
+        (target_root / ".inherited-skills.json").write_text(
+            json.dumps(sorted(new_managed), indent=2) + "\n", encoding="utf-8"
+        )
+
+    return sorted(effective_sources.keys())
 
 
 def _extract_work_terms(cfg: dict[str, Any]) -> list[str]:

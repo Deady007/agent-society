@@ -37,7 +37,7 @@ When `config/society.json` is missing or `"onboarded": false` (or when `/intervi
 
 ## Launching in Antigravity (`agy`)
 
-- Open native Agent View: `./bin/society view --cli agy` (runs `agy agentview`)
+- Open native Agent View: `./bin/society view --cli agy` (runs `agy agentview`; inside `agy`, press `Alt + [` to toggle Agent View)
 - Open Antigravity Web Hub sidebar: `agy --hub`
 - Open a single agent in its workspace: `./bin/society run --agent atlas --cli agy`
 - Link extra code/docs repositories to an agent's search scope: `./bin/society link --agent atlas --repo ~/path/to/repo`

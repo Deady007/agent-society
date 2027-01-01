@@ -421,7 +421,10 @@ def hydrate_society(
     should_install_agy = (
         install_agy
         if install_agy is not None
-        else (eff_primary in {"agy", "antigravity"} or (eff_home is not None and (eff_home / ".gemini").is_dir()))
+        else (
+            eff_primary in {"agy", "antigravity"}
+            or (eff_primary == "auto" and eff_home is not None and (eff_home / ".gemini").is_dir())
+        )
     )
     adapter_summary = (
         sync_adapters(

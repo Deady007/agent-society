@@ -19,7 +19,7 @@ Agent Society detects the active CLI from environment variables (`ANTIGRAVITY_*`
    - When `agy` is detected or selected, Agent Society writes per-agent definitions under `state/antigravity/agents/<name>/agent.md` and installs them cleanly into `~/.gemini/config/agents/<name>/agent.md` (protecting pre-existing unmanaged agent files unless `--force` is passed).
    - If `~/.gemini/config/plugins/personal-memory/` is not already installed on the host, Agent Society installs `~/.gemini/config/plugins/agent-society/{plugin.json,hooks.json}` so `SessionStart`, `PreInvocation`, and `PostToolUse` run natively inside `agy`.
 2. **Side-by-Side Agent View in `agy`:**
-   - `./bin/society view --cli agy` launches `agy agentview` (or `agy --hub` with `--hub`).
+   - `./bin/society view --cli agy` launches `agy agentview` (or `agy --hub` with `--split`), and pressing **`Alt + [`** inside `agy` toggles the live Agent View sidebar directly.
 
 ## Claude Code (`claude`) Specifics
 
