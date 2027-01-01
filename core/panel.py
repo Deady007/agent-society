@@ -153,15 +153,31 @@ def launch_claude_agent_view(
 
     clean_env = _clean_claude_env()
     boot_results: list[dict[str, Any]] = []
+    needs_trust = False
     now_iso = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     for item in boot_cmds:
-        proc_b = subprocess.run(item["cmd"], cwd=item["cwd"], env=clean_env, check=False)
+        proc_b = subprocess.run(
+            item["cmd"],
+            cwd=item["cwd"],
+            env=clean_env,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        combined = f"{proc_b.stdout or ''}\n{proc_b.stderr or ''}".strip()
+        if combined:
+            sys.stdout.write(combined + "\n")
+        if "not trusted" in combined.lower():
+            needs_trust = True
         boot_results.append({"agent": item["agent"], "returncode": proc_b.returncode})
         if proc_b.returncode == 0:
             state["booted"][item["agent"]] = {"cwd": item["cwd"], "booted_at": now_iso}
     if boot_cmds:
         _save_boot_state(paths, state)
     plan["boot_results"] = boot_results
+    if needs_trust:
+        plan["needs_trust"] = True
+        plan["trust_hint"] = f"Run `cd {paths.root} && claude` once to accept the workspace trust prompt, then retry `./bin/society view`."
 
     if boot_only:
         return plan

@@ -35,8 +35,6 @@ from core.sync_git import sync_branches  # noqa: E402
 
 def _build_payload_from_args(args: argparse.Namespace) -> dict[str, Any]:
     work_tasks = split_user_items(args.work_tasks)
-    if not work_tasks and args.work_summary:
-        work_tasks = split_user_items(args.work_summary)
     return {
         "user": {
             "display_name": args.name or os.environ.get("USER") or "User",

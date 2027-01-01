@@ -189,7 +189,14 @@ class AgentSocietyTests(unittest.TestCase):
         )
         fake_tok = "sk-" + "ant-api03-secretunitvalue1234567890"
         (fake_home / ".claude" / "projects" / "app" / "memory" / "MEMORY.md").write_text(
-            f"# Active Work\n- Build API release pipeline with {fake_tok}\n\n# Personal Goals\n- Target Platform PM role\n",
+            "# User Rules\n"
+            "- Name: some-memory-file.md\n"
+            "- Name: Your Name\n"
+            "| Local Folder | Project | Stage |\n"
+            "| :--- | :--- | :--- |\n"
+            "## Role\n"
+            "- Role: Product Owner / Business Analyst\n"
+            f"# Active Right Now\n- Build API release pipeline with {fake_tok}\n\n# Personal Goals\n- Target Platform PM role\n",
             encoding="utf-8",
         )
         (fake_home / ".claude" / "agents" / "reviewer.md").write_text("---\nname: reviewer\n---\n", encoding="utf-8")
@@ -214,6 +221,8 @@ class AgentSocietyTests(unittest.TestCase):
 
         report = discover_cli_context(user_home=fake_home, cwd=self.root)
         self.assertEqual(report["detected_clis"], ["claude", "antigravity", "codex", "workspace"])
+        self.assertEqual(report["suggested"]["work_summary"], "Product Owner / Business Analyst")
+        self.assertFalse(any("Local Folder" in t or "---" in t for t in report["suggested"]["work_tasks"]))
         self.assertTrue(any("Prepare weekly stakeholder deck" in t for t in report["suggested"]["work_tasks"]))
         self.assertIn("reviewer", report["existing_agents"])
         self.assertEqual(report["suggested"]["display_name"], "Jordan")

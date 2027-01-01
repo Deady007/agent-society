@@ -80,18 +80,42 @@ def _add_unique(target: list[str], value: str, limit: int = 6) -> None:
         target.append(clean)
 
 
+def _looks_like_human_name(cand: str) -> bool:
+    """Reject slugs, filenames, emails, placeholders, and multi-sentence snippets."""
+    c = cand.strip()
+    if not c or len(c) > 48 or len(c.split()) > 4:
+        return False
+    low = c.lower()
+    if low in {"your name", "user", "society user", "unknown", "none", "n/a"}:
+        return False
+    if any(ch in c for ch in ("@", "/", "\\", "[", "]", "|", "{", "}")):
+        return False
+    if low.endswith((".md", ".json", ".py", ".txt")):
+        return False
+    if len(c.split()) == 1 and ("-" in c or "_" in c):
+        return False
+    return True
+
+
 def _extract_hints_from_markdown(
     text: str,
     names: list[str],
     styles: list[str],
+    roles: list[str],
     work_items: list[str],
     goal_items: list[str],
     conf_items: list[str],
 ) -> None:
     current_section = ""
+    in_code_block = False
     for raw_line in text.splitlines():
         line = raw_line.strip()
         if not line:
+            continue
+        if line.startswith("```"):
+            in_code_block = not in_code_block
+            continue
+        if in_code_block or line.startswith("|") or re.fullmatch(r"[-=*_:| ]{3,}", line):
             continue
         if re.match(r"^#{1,4}\s+", line):
             current_section = line.lstrip("#").strip().lower()
@@ -101,10 +125,10 @@ def _extract_hints_from_markdown(
         cleaned = stripped.replace("*", "").replace("`", "").strip()
         low = cleaned.lower()
 
-        m_name = re.match(r"^(?:display\s*name|name|user)\s*:\s*(.+)$", cleaned, flags=re.I)
+        m_name = re.match(r"^(?:display\s*name|name)\s*:\s*(.+)$", cleaned, flags=re.I)
         if m_name:
             cand = m_name.group(1).split("(")[0].strip()
-            if cand and "your name" not in cand.lower():
+            if _looks_like_human_name(cand):
                 _add_unique(names, cand, limit=3)
 
         m_style = re.match(r"^(?:communication\s*style|reply\s*style|style|tone)\s*:\s*(.+)$", cleaned, flags=re.I)
@@ -114,10 +138,18 @@ def _extract_hints_from_markdown(
             if len(cleaned) <= 100:
                 _add_unique(styles, cleaned, limit=3)
 
-        m_role = re.match(r"^(?:role|current\s*role|job\s*title|work\s*focus|project|projects)\s*:\s*(.+)$", cleaned, flags=re.I)
+        m_role = re.match(r"^(?:role|current\s*role|job\s*title)\s*:\s*(.+)$", cleaned, flags=re.I)
         if m_role:
-            _add_unique(work_items, m_role.group(1), limit=5)
-        elif any(k in current_section for k in ("work", "active project", "active right now", "current focus", "priority", "todo")):
+            _add_unique(roles, m_role.group(1), limit=3)
+            continue
+
+        m_proj = re.match(r"^(?:work\s*focus|project|projects)\s*:\s*(.+)$", cleaned, flags=re.I)
+        if m_proj:
+            _add_unique(work_items, m_proj.group(1), limit=5)
+        elif any(
+            k in current_section
+            for k in ("active project", "active right now", "active work", "active queue", "current focus", "priority", "todo", "open work")
+        ):
             if len(cleaned) >= 6 and not low.startswith(("updated:", "owner:", "scope:")):
                 _add_unique(work_items, cleaned, limit=5)
 
@@ -147,6 +179,7 @@ def discover_cli_context(
 
     names: list[str] = []
     styles: list[str] = []
+    roles: list[str] = []
     work_items: list[str] = []
     goal_items: list[str] = []
     conf_items: list[str] = []
@@ -166,7 +199,7 @@ def discover_cli_context(
         if cli_tag not in detected_clis:
             detected_clis.append(cli_tag)
         sources.append(str(path))
-        _extract_hints_from_markdown(text, names, styles, work_items, goal_items, conf_items)
+        _extract_hints_from_markdown(text, names, styles, roles, work_items, goal_items, conf_items)
 
     # 1. Claude Code memory & settings
     if claude_dir.is_dir():
@@ -252,7 +285,7 @@ def discover_cli_context(
 
     # 5. OS / Git fallback name and timezone
     git_name = _git_user_name(cwd)
-    if git_name:
+    if git_name and _looks_like_human_name(git_name):
         _add_unique(names, git_name, limit=3)
     env_user = (os.environ.get("USER") or "").strip()
     timezone = _detect_timezone()
@@ -265,7 +298,7 @@ def discover_cli_context(
         gaps.append("display_name")
     if not styles:
         gaps.append("communication_style")
-    if not work_items:
+    if not roles and not work_items:
         gaps.append("work_summary")
     if not goal_items:
         gaps.append("personal_goals")
@@ -283,7 +316,7 @@ def discover_cli_context(
             "name_from_memory": bool(names),
             "timezone": timezone,
             "communication_style": suggested_style,
-            "work_summary": work_items[0] if work_items else "",
+            "work_summary": roles[0] if roles else (work_items[0] if work_items else ""),
             "work_tasks": work_items[:3],
             "personal_goals": goal_items[:5],
             "confidentiality_rules": conf_items[:4],
