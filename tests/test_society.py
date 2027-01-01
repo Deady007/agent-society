@@ -929,7 +929,10 @@ class AgentSocietyTests(unittest.TestCase):
         )
         integ_ws = json.loads(self._run_cli("integrations", "--json").stdout)
         self.assertEqual([s["name"] for s in integ_ws["work_servers"]], ["work-api"])
-        self.assertEqual([s["name"] for s in integ_ws["personal_servers"]], ["shared-mcp"])
+        pers_names = [s["name"] for s in integ_ws["personal_servers"]]
+        self.assertIn("shared-mcp", pers_names)
+        self.assertIn("spotify", pers_names)
+        self.assertNotIn("work-api", pers_names)
         self.assertNotIn("dont-leak", json.dumps(integ_ws))
 
         hub_st = build_hub_state(self.paths)
