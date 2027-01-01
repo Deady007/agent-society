@@ -17,6 +17,21 @@ PACKAGE_ROOT = Path(__file__).resolve().parent.parent
 if str(PACKAGE_ROOT) not in sys.path:
     sys.path.insert(0, str(PACKAGE_ROOT))
 
+from core.board import (  # noqa: E402
+    add_notice,
+    add_task,
+    load_board,
+    list_tasks,
+    promote_notice_to_task,
+    render_board_text,
+    render_dashboard_text,
+    render_integrations_text,
+    render_tasks_text,
+    run_terminal_dashboard,
+    sync_board_markdown,
+    toggle_task,
+    update_notice,
+)
 from core.cli_adapters import configure_claude_agent_view, sync_adapters  # noqa: E402
 from core.discovery import discover_cli_context, format_discovery_summary  # noqa: E402
 from core.handover import (  # noqa: E402
@@ -275,6 +290,113 @@ def _cmd_hub(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_dash(args: argparse.Namespace) -> int:
+    paths = resolve_paths(args.root)
+    if args.snapshot or args.json:
+        if args.json:
+            cfg = load_society_config(paths)
+            from core.board import integrations_summary
+
+            print(
+                json.dumps(
+                    {
+                        "root": str(paths.root),
+                        "scope": args.scope,
+                        "tasks": list_tasks(paths, cfg=cfg, scope=args.scope),
+                        "board": load_board(paths, scope=args.scope),
+                        "integrations": integrations_summary(paths, cfg),
+                    },
+                    indent=2,
+                )
+            )
+            return 0
+        print(render_dashboard_text(paths, scope=args.scope))
+        return 0
+    return run_terminal_dashboard(paths, scope=args.scope)
+
+
+def _cmd_tasks(args: argparse.Namespace) -> int:
+    paths = resolve_paths(args.root)
+    cfg = load_society_config(paths)
+    if args.add:
+        created = add_task(paths, args.agent or "atlas", args.add, cfg=cfg)
+        print(json.dumps(created, indent=2))
+        return 0
+    if args.done:
+        toggled = toggle_task(paths, args.done, done=True, cfg=cfg)
+        print(json.dumps(toggled, indent=2))
+        return 0
+    if args.reopen:
+        toggled = toggle_task(paths, args.reopen, done=False, cfg=cfg)
+        print(json.dumps(toggled, indent=2))
+        return 0
+    if args.json:
+        print(
+            json.dumps(
+                {"scope": args.scope, "tasks": list_tasks(paths, cfg=cfg, scope=args.scope, agent=args.agent)},
+                indent=2,
+            )
+        )
+        return 0
+    print(render_tasks_text(paths, scope=args.scope, agent=args.agent))
+    return 0
+
+
+def _cmd_board(args: argparse.Namespace) -> int:
+    paths = resolve_paths(args.root)
+    cfg = load_society_config(paths)
+    if args.add:
+        title = args.title or ("" if args.add == "__use_title__" else args.add)
+        created = add_notice(
+            paths,
+            title,
+            category=args.category,
+            owner=args.owner,
+            due=args.due or "",
+            body=args.body or "",
+            cfg=cfg,
+        )
+        print(json.dumps(created, indent=2))
+        return 0
+    if args.move:
+        moved = update_notice(paths, args.move, category=args.category, cfg=cfg)
+        print(json.dumps(moved, indent=2))
+        return 0
+    if args.done:
+        done_item = update_notice(paths, args.done, status="done", cfg=cfg)
+        print(json.dumps(done_item, indent=2))
+        return 0
+    if args.promote:
+        promoted = promote_notice_to_task(paths, args.promote, cfg=cfg)
+        print(json.dumps(promoted, indent=2))
+        return 0
+    if args.sync:
+        print(json.dumps(sync_board_markdown(paths, cfg=cfg), indent=2))
+        return 0
+    if args.json:
+        print(
+            json.dumps(
+                {"scope": args.scope, "items": load_board(paths, scope=args.scope, include_done=args.all)},
+                indent=2,
+            )
+        )
+        return 0
+    print(render_board_text(paths, scope=args.scope, include_done=args.all))
+    return 0
+
+
+def _cmd_integrations(args: argparse.Namespace) -> int:
+    paths = resolve_paths(args.root)
+    cfg = load_society_config(paths)
+    if args.json:
+        from core.board import integrations_summary
+
+        print(json.dumps(integrations_summary(paths, cfg), indent=2))
+        return 0
+    print(render_integrations_text(paths, scope=args.scope))
+    return 0
+
+
 def _cmd_index(args: argparse.Namespace) -> int:
     paths = resolve_paths(args.root)
     cfg = load_society_config(paths)
@@ -334,10 +456,12 @@ def _cmd_run(args: argparse.Namespace) -> int:
                     cli_choice = cand
                     break
 
+    refs = paths.referenced_repos_for(args.agent, cfg)
+    add_dir_flags = [arg for r in refs for arg in ("--add-dir", str(r))]
     cmd_map = {
-        "claude": ["claude"],
+        "claude": ["claude", *add_dir_flags],
         "codex": ["codex"],
-        "agy": ["agy", str(ws)],
+        "agy": ["agy", str(ws), *add_dir_flags],
         "gemini": ["gemini"],
     }
     if cli_choice not in cmd_map or not shutil.which(cli_choice):
@@ -671,9 +795,41 @@ def build_parser() -> argparse.ArgumentParser:
     p_panel.add_argument("--cli", default="auto", choices=["auto", "claude", "codex", "agy", "gemini", "sh"])
     p_panel.add_argument("--snapshot", action="store_true", help="Print non-interactive panel roster summary")
 
-    p_hub = sub.add_parser("hub", help="Start Antigravity-style Side Agent View web UI on localhost")
+    p_hub = sub.add_parser("hub", help="Start Antigravity-style Side Agent View & Dashboard web UI on localhost")
     p_hub.add_argument("--host", default="127.0.0.1")
     p_hub.add_argument("--port", type=int, default=4410)
+
+    p_dash = sub.add_parser("dash", aliases=["dashboard"], help="Open inbuilt TUI dashboard (Overview, Tasks, Notice Board, Bridge)")
+    p_dash.add_argument("--scope", choices=["all", "work", "personal"], default="all")
+    p_dash.add_argument("--snapshot", action="store_true", help="Print non-interactive dashboard summary")
+    p_dash.add_argument("--json", action="store_true", help="Print dashboard JSON state")
+
+    p_tasks = sub.add_parser("tasks", aliases=["t"], help="View or update unified Markdown tasks across agent ops/NOW.md")
+    p_tasks.add_argument("--scope", choices=["all", "work", "personal"], default="all")
+    p_tasks.add_argument("--agent", help="Filter or target a specific agent workspace")
+    p_tasks.add_argument("--add", help="Add a task checkbox line to ops/NOW.md")
+    p_tasks.add_argument("--done", help="Mark a task ID completed ([x])")
+    p_tasks.add_argument("--reopen", help="Reopen a task ID ([ ])")
+    p_tasks.add_argument("--json", action="store_true")
+
+    p_board = sub.add_parser("board", aliases=["b", "noticeboard"], help="Manage scoped Virtual Notice Board pins")
+    p_board.add_argument("--scope", choices=["all", "work", "personal"], default="all")
+    p_board.add_argument("--add", nargs="?", const="__use_title__", help="Pin a new notice card")
+    p_board.add_argument("--title", help="Notice card title")
+    p_board.add_argument("--category", choices=["urgent", "waiting", "decisions", "reminders"], default="reminders")
+    p_board.add_argument("--owner", default="atlas")
+    p_board.add_argument("--due", help="Optional target date YYYY-MM-DD")
+    p_board.add_argument("--body", help="Optional details")
+    p_board.add_argument("--move", help="Notice ID to move to --category")
+    p_board.add_argument("--done", help="Notice ID to archive/clear")
+    p_board.add_argument("--promote", help="Promote Notice ID into owner ops/NOW.md task")
+    p_board.add_argument("--sync", action="store_true", help="Sync Notice Board Markdown mirrors and FTS5")
+    p_board.add_argument("--all", action="store_true", help="Include completed/cleared items")
+    p_board.add_argument("--json", action="store_true")
+
+    p_integ = sub.add_parser("integrations", help="Show Bridge MCP integrations matrix across work and personal scopes")
+    p_integ.add_argument("--scope", choices=["all", "work", "personal"], default="all")
+    p_integ.add_argument("--json", action="store_true")
 
     p_idx = sub.add_parser("index", help="Build or refresh FTS5 memory index")
     p_idx.add_argument("--scope", choices=["all", "work", "personal"], default="all")
@@ -734,6 +890,14 @@ def main(argv: list[str] | None = None) -> int:
         "agent-view": _cmd_view,
         "panel": _cmd_panel,
         "hub": _cmd_hub,
+        "dash": _cmd_dash,
+        "dashboard": _cmd_dash,
+        "tasks": _cmd_tasks,
+        "t": _cmd_tasks,
+        "board": _cmd_board,
+        "b": _cmd_board,
+        "noticeboard": _cmd_board,
+        "integrations": _cmd_integrations,
         "index": _cmd_index,
         "query": _cmd_query,
         "hook": _cmd_hook,

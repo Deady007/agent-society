@@ -458,11 +458,11 @@ def _sync_workspace_skills(
 ) -> list[str]:
     """Install built-in and inherited external skills into both .claude/skills and .agents/skills."""
     skill_sources: list[Path] = []
-    builtin_agent_dir = paths.package_root / "skills" / agent
-    if builtin_agent_dir.is_dir():
-        for d in sorted(builtin_agent_dir.iterdir()):
-            if d.is_dir() and (d / "SKILL.md").is_file():
-                skill_sources.append(d)
+    for base_dir in (paths.package_root / "skills" / "common", paths.package_root / "skills" / agent):
+        if base_dir.is_dir():
+            for d in sorted(base_dir.iterdir()):
+                if d.is_dir() and (d / "SKILL.md").is_file():
+                    skill_sources.append(d)
 
     if external_skills is not None:
         ext_list: list[dict[str, str]] = []

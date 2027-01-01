@@ -15,7 +15,7 @@ from core.secret_guard import redact
 
 MAX_INDEX_FILE_BYTES = 220_000
 MAX_CHUNK_CHARS = 750
-WORK_MEMORY_FILES = {"work-projects.md", "work-rules.md"}
+WORK_MEMORY_FILES = {"work-projects.md", "work-rules.md", "work-board.md"}
 
 STOPWORDS = {
     "a", "about", "after", "all", "also", "an", "and", "any", "are", "as", "at",
@@ -405,7 +405,8 @@ def handle_hook(
             if cfg.get("onboarded", False) and agents_summary:
                 blocks.append(
                     f"[Agent Society Root]\nEnabled agents: {agents_summary}.\n"
-                    "Use `./bin/society view` (`agy agentview` / `claude agents` / curses panel) or `./bin/society hub` for side-by-side switching."
+                    "Slash commands: `/dashboard`, `/board`, `/tasks`, `/integrations`. "
+                    "CLI views: `./bin/society dash`, `./bin/society hub`, `./bin/society view`, `./bin/society panel`."
                 )
         if not blocks:
             return {}

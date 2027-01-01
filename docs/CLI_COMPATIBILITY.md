@@ -10,7 +10,8 @@ Agent Society detects the active CLI from environment variables (`ANTIGRAVITY_*`
 | **Lifecycle Hooks** | `injectSteps` via `~/.gemini/config/plugins/agent-society/hooks.json` | `hookSpecificOutput.additionalContext` via `.claude/settings.json` | Manual `./bin/society query` command in `AGENTS.md` | Shell wrappers / hooks |
 | **Skills Path** | `.agents/skills/<skill>/SKILL.md` | `.claude/skills/<skill>/SKILL.md` | `.agents/skills/<skill>/SKILL.md` | `.agents/skills/` Markdown |
 | **MCP Config** | `.mcp.json` / `.agents/mcp_config.json` (gitignored) | `.mcp.json` (gitignored) | `.codex/config.toml` (gitignored) | Env-scoped MCP registry |
-| **Agent Side View** | `./bin/society view --cli agy` (`agy agentview` / `agy --hub`) | `./bin/society view --split` (`tmux`) or `view` (`Space` peek) or `hub` | `./bin/society panel --cli codex` or `./bin/society hub` | `./bin/society panel` (`curses`) or `hub` |
+| **Slash Workflows** | `/dashboard`, `/board`, `/tasks`, `/integrations` | `/dashboard`, `/board`, `/tasks`, `/integrations` | `.agents/skills/` prompts | `./bin/society dash\|board\|tasks` |
+| **Agent Side View** | `./bin/society view --cli agy` (`agy agentview` / `Alt+[` / `agy --hub`) | `./bin/society view --split` (`tmux`) or `view` (`Space` peek) or `hub` | `./bin/society panel --cli codex` or `./bin/society dash` | `./bin/society dash` / `panel` / `hub` |
 | **Interactive Questions** | `ask_question` picker UI | `AskUserQuestion` picker UI | Numbered option wizard (`./setup.sh`) | Numbered option wizard (`./setup.sh`) |
 
 ## Antigravity (`agy`) Specifics

@@ -79,6 +79,8 @@ export AGENT_SOCIETY_HOME="$HOME/.agent-society"
 ./bin/society panel
 ```
 
+- **Built-In Dashboard, Notice Board & Slash Commands (`/dashboard`, `/board`, `/tasks`, `/integrations`):** Manage unified checklists (`ops/NOW.md`), scoped Notice Board pins (`state/board.json`), FTS5 search, and Bridge MCP connectors from inside any CLI via `/dashboard` / `/board` / `/tasks`, terminal keyboard shortcuts (`./bin/society dash`), or the 4-tab Web Dashboard (`./bin/society hub`).
+
 ## Documentation Index
 
 Deep-dive docs live under `docs/` and CLI root guides:
@@ -109,7 +111,11 @@ Already maintain `~/atlas`, `~/scout`, or separate codebase/notes repositories?
 | `./bin/society discover` | Analyze existing Claude, Antigravity, Codex, Git, and sibling repos read-only |
 | `./setup.sh` | Interactive option wizard (`--quick`, `--force`, `--cli`, `--link-existing`, `--server`) |
 | `./bin/society view` | CLI-native Agent View (`agy agentview`, `claude agents`, `--split`, `--cli hub`) |
-| `./bin/society hub` | Start Antigravity-style localhost Side Agent View Web UI (`http://127.0.0.1:4410`) |
+| `./bin/society hub` | Open unified 4-tab Web Dashboard + Side Agent View (`http://127.0.0.1:4410`) |
+| `./bin/society dash` | Open inbuilt terminal dashboard (`1-4` tabs, `a` add, `x` toggle, `p` promote, `--snapshot`) |
+| `./bin/society tasks` | Manage Markdown tasks in `ops/NOW.md` (`--add`, `--done`, `--reopen`, `--scope`) |
+| `./bin/society board` | Manage scoped Virtual Notice Board pins (`--add`, `--move`, `--promote`, `--done`) |
+| `./bin/society integrations` | Inspect Bridge MCP connectors matrix across `work` and `personal` scopes |
 | `./bin/society panel` | Open 2-pane terminal left-panel switcher (`--snapshot` for text preview) |
 | `./bin/society run --agent <name> --cli <auto\|agy\|claude\|codex>` | Open one agent directly |
 | `./bin/society init` | Scriptable onboarding (`--non-interactive`, `--cli`, `--link-existing`, `--install-agy`, `--force`) |

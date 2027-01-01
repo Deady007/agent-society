@@ -26,7 +26,7 @@ from core.handover import (  # noqa: E402
     interactive_interview,
     parse_handover_bundle,
 )
-from core.hub import build_hub_state  # noqa: E402
+from core.hub import _run_quick_action, build_hub_state  # noqa: E402
 from core.memory_engine import allowed_scopes_for_agent, connect_db, handle_hook, search_memory  # noqa: E402
 from core.panel import detect_runtime_cli, launch_claude_agent_view, render_panel_snapshot  # noqa: E402
 from core.paths import load_society_config, resolve_paths  # noqa: E402
@@ -844,6 +844,90 @@ class AgentSocietyTests(unittest.TestCase):
             self._run_cli("query", "RepeatedQuarterlyAuditParagraph", "--scope", "work", "--limit", "5").stdout
         )
         self.assertEqual(q_dedup["count"], 2)
+
+    def test_inbuilt_dashboard_tasklist_noticeboard_integrations_and_slash_skills(self) -> None:
+        self.paths.config_dir.mkdir(parents=True, exist_ok=True)
+        self.paths.mcp_registry.write_text(
+            json.dumps(
+                {
+                    "work": {"corp-chat": {"type": "http", "url": "https://chat.example.com", "headers": {"Authorization": "Bearer secret-work-val"}}},
+                    "personal": {"spotify": {"type": "stdio", "command": "spotify-mcp"}},
+                }
+            ),
+            encoding="utf-8",
+        )
+        res = self._run_cli(
+            "init", "--non-interactive", "--name", "Sam", "--work-summary", "Release QA", "--work-tasks", "Verify UAT build"
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+
+        # Shared slash commands exist both at repo root and synced into workspaces
+        for cmd_skill in ("dashboard", "board", "tasks", "integrations"):
+            self.assertTrue((PACKAGE_ROOT / ".claude" / "skills" / cmd_skill / "SKILL.md").is_file())
+            self.assertTrue((PACKAGE_ROOT / ".agents" / "skills" / cmd_skill / "SKILL.md").is_file())
+            self.assertTrue((self.paths.workspace_for("atlas") / ".claude" / "skills" / cmd_skill / "SKILL.md").is_file())
+            self.assertTrue((self.paths.workspace_for("scout") / ".agents" / "skills" / cmd_skill / "SKILL.md").is_file())
+
+        # Tasks CLI: list, add, mark done, verify personal scope never shows work tasks
+        t_add = json.loads(self._run_cli("tasks", "--agent", "atlas", "--add", "Finish API signoff").stdout)
+        self.assertEqual(t_add["scope"], "work")
+        self.assertFalse(t_add["done"])
+        t_done = json.loads(self._run_cli("tasks", "--done", t_add["id"]).stdout)
+        self.assertTrue(t_done["done"])
+        self.assertIn("- [x] Finish API signoff", (self.paths.workspace_for("atlas") / "ops" / "NOW.md").read_text(encoding="utf-8"))
+
+        pers_tasks = json.loads(self._run_cli("tasks", "--scope", "personal", "--json").stdout)["tasks"]
+        self.assertFalse(any(t["scope"] == "work" for t in pers_tasks))
+
+        # Scoped Notice Board: secret scrubbing + work vs personal FTS5 isolation + promote to NOW.md
+        work_secret = "xoxb" + "-1122334455-secretboard"
+        n_work = json.loads(
+            self._run_cli(
+                "board", "--add", "--title", f"WorkBlockerPin {work_secret}", "--category", "urgent", "--owner", "atlas", "--due", "2027-01-05"
+            ).stdout
+        )
+        self.assertEqual(n_work["scope"], "work")
+        self.assertIn("[REDACTED_SLACK_TOKEN]", n_work["title"])
+
+        n_pers = json.loads(
+            self._run_cli(
+                "board", "--add", "--title", "PersonalResumeCheck", "--category", "reminders", "--owner", "scout"
+            ).stdout
+        )
+        self.assertEqual(n_pers["scope"], "personal")
+
+        # Personal FTS5 query must NEVER return work board items
+        q_pers = json.loads(self._run_cli("query", "WorkBlockerPin", "--scope", "personal").stdout)
+        self.assertEqual(q_pers["count"], 0)
+        q_work = json.loads(self._run_cli("query", "WorkBlockerPin", "--scope", "work").stdout)
+        self.assertEqual(q_work["count"], 1)
+
+        # Move + promote notice into owner ops/NOW.md
+        moved = json.loads(self._run_cli("board", "--move", n_pers["id"], "--category", "decisions").stdout)
+        self.assertEqual(moved["category"], "decisions")
+        promo = json.loads(self._run_cli("board", "--promote", n_pers["id"]).stdout)
+        self.assertEqual(promo["notice"]["status"], "done")
+        self.assertIn("PersonalResumeCheck", (self.paths.workspace_for("scout") / "ops" / "NOW.md").read_text(encoding="utf-8"))
+
+        # Dashboard snapshot, JSON, integrations secret masking, hub state, and clean non-TTY error
+        snap = self._run_cli("dash", "--snapshot")
+        self.assertEqual(snap.returncode, 0, snap.stderr)
+        self.assertIn("AGENT SOCIETY DASHBOARD", snap.stdout)
+        integ = json.loads(self._run_cli("integrations", "--json").stdout)
+        self.assertEqual(integ["work_servers"][0]["name"], "corp-chat")
+        self.assertNotIn("secret-work-val", json.dumps(integ))
+
+        hub_st = build_hub_state(self.paths)
+        self.assertIn("tasks", hub_st)
+        self.assertIn("board", hub_st)
+        self.assertIn("integrations", hub_st)
+        self.assertTrue(_run_quick_action(self.paths, "doctor")["ok"])
+        self.assertTrue(_run_quick_action(self.paths, "index")["ok"])
+
+        bad_dash = self._run_cli("dash", stdin_text="")
+        self.assertNotEqual(bad_dash.returncode, 0)
+        self.assertIn("terminal TTY", bad_dash.stderr)
+        self.assertNotIn("Traceback", bad_dash.stderr)
 
 
 if __name__ == "__main__":
