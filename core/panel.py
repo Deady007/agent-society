@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import curses
+import datetime as dt
+import json
 import os
+import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -34,18 +38,75 @@ def _clean_claude_env() -> dict[str, str]:
     return env
 
 
+def _host_boot_id() -> str:
+    boot_file = Path("/proc/sys/kernel/random/boot_id")
+    if boot_file.is_file():
+        val = boot_file.read_text(encoding="utf-8", errors="ignore").strip()
+        if val:
+            return val
+    return "local"
+
+
+def _running_claude_bg_names() -> set[str]:
+    """Inspect active OS process command lines for running `claude --bg --name <agent>` sessions."""
+    names: set[str] = set()
+    proc_root = Path("/proc")
+    if not proc_root.is_dir():
+        return names
+    for pid_dir in proc_root.iterdir():
+        if not pid_dir.name.isdigit():
+            continue
+        try:
+            raw = (pid_dir / "cmdline").read_bytes()
+        except OSError:
+            continue
+        if not raw:
+            continue
+        parts = [p.decode("utf-8", errors="ignore") for p in raw.split(b"\x00") if p]
+        joined = " ".join(parts)
+        if "claude" in joined and "--bg" in parts:
+            for idx, tok in enumerate(parts[:-1]):
+                if tok == "--name":
+                    names.add(parts[idx + 1])
+    return names
+
+
+def _load_boot_state(paths: SocietyPaths) -> dict[str, Any]:
+    state_path = paths.state_dir / "agent_view_state.json"
+    boot_id = _host_boot_id()
+    if state_path.is_file():
+        try:
+            data = json.loads(state_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and data.get("boot_id") == boot_id:
+                booted = data.get("booted")
+                return {"boot_id": boot_id, "booted": dict(booted) if isinstance(booted, dict) else {}}
+        except (OSError, json.JSONDecodeError):
+            pass
+    return {"boot_id": boot_id, "booted": {}}
+
+
+def _save_boot_state(paths: SocietyPaths, state: dict[str, Any]) -> None:
+    paths.state_dir.mkdir(parents=True, exist_ok=True)
+    state_path = paths.state_dir / "agent_view_state.json"
+    state_path.write_text(json.dumps(state, indent=2) + "\n", encoding="utf-8")
+
+
 def launch_claude_agent_view(
     paths: SocietyPaths,
     agents: list[str] | None = None,
     boot: bool = True,
     boot_only: bool = False,
+    respawn: bool = False,
     all_projects: bool = False,
     enable_default: bool = False,
     dry_run: bool = False,
     user_home: Path | None = None,
 ) -> dict[str, Any]:
-    """Boot background Claude agent sessions and optionally open `claude agents` left-panel Agent View."""
+    """Boot background Claude agent sessions once and open `claude agents` left-panel Agent View."""
     cfg = load_society_config(paths)
+    if not paths.society_config.is_file() or not bool(cfg.get("onboarded", False)):
+        raise RuntimeError("Agent Society is not set up yet. Run `./setup.sh` or `./bin/society init` first.")
+
     active = enabled_agents(cfg)
     selected = [a for a in (agents or list(active.keys())) if a in active]
 
@@ -57,9 +118,16 @@ def launch_claude_agent_view(
         claude_settings_path = str(configure_claude_agent_view(user_home=user_home, enabled=True))
 
     claude_bin = shutil.which("claude")
+    state = _load_boot_state(paths)
+    already_booted = set(state.get("booted", {}).keys()) | _running_claude_bg_names()
+
     boot_cmds: list[dict[str, Any]] = []
+    skipped_already_booted: list[str] = []
     if boot:
         for agent in selected:
+            if not respawn and agent in already_booted:
+                skipped_already_booted.append(agent)
+                continue
             ws = paths.workspace_for(agent)
             prompt = DEFAULT_BOOT_PROMPTS.get(agent, "Read ops/NOW.md and reply in 2 short bullets when ready.")
             boot_cmds.append(
@@ -76,6 +144,7 @@ def launch_claude_agent_view(
         "selected_agents": selected,
         "boot_only": boot_only,
         "boot_commands": boot_cmds,
+        "skipped_already_booted": skipped_already_booted,
         "view_command": None if boot_only else view_cmd,
         "claude_agent_view_settings": claude_settings_path,
     }
@@ -84,9 +153,14 @@ def launch_claude_agent_view(
 
     clean_env = _clean_claude_env()
     boot_results: list[dict[str, Any]] = []
+    now_iso = dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds")
     for item in boot_cmds:
         proc_b = subprocess.run(item["cmd"], cwd=item["cwd"], env=clean_env, check=False)
         boot_results.append({"agent": item["agent"], "returncode": proc_b.returncode})
+        if proc_b.returncode == 0:
+            state["booted"][item["agent"]] = {"cwd": item["cwd"], "booted_at": now_iso}
+    if boot_cmds:
+        _save_boot_state(paths, state)
     plan["boot_results"] = boot_results
 
     if boot_only:
@@ -149,11 +223,13 @@ def _launch_selected_cli(paths: SocietyPaths, agent: str, cli_choice: str) -> No
 
 def run_terminal_panel(paths: SocietyPaths, default_cli: str = "auto") -> int:
     """Open an interactive 2-pane curses left-panel switcher for all terminals and SSH servers."""
+    if not (sys.stdin.isatty() and sys.stdout.isatty()):
+        raise RuntimeError("Interactive panel requires a terminal TTY. Run `./bin/society panel --snapshot` for text output.")
+
     cfg = load_society_config(paths)
     agents = list(enabled_agents(cfg).items())
     if not agents:
-        print("No enabled agents configured. Run `./setup.sh` first.")
-        return 1
+        raise RuntimeError("No enabled agents configured. Run `./setup.sh` first.")
 
     avail = detected_clis()
     cli_cycle = (avail + ["sh"]) if default_cli == "auto" else [default_cli, *[c for c in avail if c != default_cli], "sh"]

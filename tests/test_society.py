@@ -10,6 +10,7 @@ import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 PACKAGE_ROOT = Path(__file__).resolve().parent.parent
 if str(PACKAGE_ROOT) not in sys.path:
@@ -17,7 +18,13 @@ if str(PACKAGE_ROOT) not in sys.path:
 
 from bin.society import main as society_main  # noqa: E402
 from core.cli_adapters import configure_claude_agent_view  # noqa: E402
-from core.handover import BEGIN_MARKER, END_MARKER, hydrate_society, parse_handover_bundle  # noqa: E402
+from core.handover import (  # noqa: E402
+    BEGIN_MARKER,
+    END_MARKER,
+    hydrate_society,
+    interactive_interview,
+    parse_handover_bundle,
+)
 from core.memory_engine import allowed_scopes_for_agent, connect_db, handle_hook, search_memory  # noqa: E402
 from core.panel import launch_claude_agent_view, render_panel_snapshot  # noqa: E402
 from core.paths import resolve_paths  # noqa: E402
@@ -31,6 +38,19 @@ class AgentSocietyTests(unittest.TestCase):
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
+
+    def _run_cli(self, *args: str, stdin_text: str = "", extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
+        env = dict(os.environ)
+        env["AGENT_SOCIETY_HOME"] = str(self.root)
+        if extra_env:
+            env.update(extra_env)
+        return subprocess.run(
+            [sys.executable, str(PACKAGE_ROOT / "bin" / "society.py"), *args],
+            input=stdin_text,
+            env=env,
+            text=True,
+            capture_output=True,
+        )
 
     def test_first_run_onboarding_hooks_for_claude_and_antigravity(self) -> None:
         agy_out = handle_hook(self.paths, "SessionStart", {"cwd": str(self.root)}, client="antigravity")
@@ -57,6 +77,170 @@ class AgentSocietyTests(unittest.TestCase):
         self.assertEqual(pending_prompt["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit")
         self.assertIn("[Setup Pending]", pending_prompt["hookSpecificOutput"]["additionalContext"])
 
+    def test_malformed_claude_settings_aborts_without_erasing_user_file(self) -> None:
+        fake_home = self.root / "fake_home"
+        user_settings = fake_home / ".claude" / "settings.json"
+        user_settings.parent.mkdir(parents=True)
+        bad_json = '{\n  "model": "sonnet",\n  "permissions": {"allow": ["Read"]},\n}\n'
+        user_settings.write_text(bad_json, encoding="utf-8")
+
+        with self.assertRaises(ValueError) as ctx:
+            configure_claude_agent_view(user_home=fake_home, enabled=True)
+        self.assertIn("invalid JSON", str(ctx.exception))
+        # Original file content must be 100% intact.
+        self.assertEqual(user_settings.read_text(encoding="utf-8"), bad_json)
+
+        # CLI must also abort without overwriting workspaces or settings when enable-agent-view fails.
+        res = self._run_cli(
+            "setup",
+            "--quick",
+            "--enable-agent-view",
+            extra_env={"HOME": str(fake_home)},
+        )
+        self.assertNotEqual(res.returncode, 0)
+        self.assertNotIn("Traceback", res.stderr)
+        self.assertEqual(user_settings.read_text(encoding="utf-8"), bad_json)
+
+    def test_rerun_setup_and_init_protect_existing_now_files_unless_force(self) -> None:
+        res1 = self._run_cli(
+            "setup",
+            "--quick",
+            "--name",
+            "Alex",
+            "--work-summary",
+            "Ship API v1",
+            "--personal-goals",
+            "PO role in Austin, remote ok; Save 30% monthly",
+            "--confidential",
+            "Acme",
+        )
+        self.assertEqual(res1.returncode, 0, res1.stderr)
+
+        atlas_now = self.paths.workspace_for("atlas") / "ops" / "NOW.md"
+        atlas_now.write_text("# Custom Tasks\n- Keep my edited work item\n", encoding="utf-8")
+
+        # Rerun setup --quick without --force -> must abort cleanly and keep edits.
+        res_dup_setup = self._run_cli("setup", "--quick", "--name", "OtherName")
+        self.assertNotEqual(res_dup_setup.returncode, 0)
+        self.assertNotIn("Traceback", res_dup_setup.stderr)
+        self.assertIn("--force", res_dup_setup.stderr)
+        self.assertIn("Keep my edited work item", atlas_now.read_text(encoding="utf-8"))
+
+        # Rerun init --non-interactive without --force -> must also abort cleanly.
+        res_dup_init = self._run_cli("init", "--non-interactive", "--name", "OtherName")
+        self.assertNotEqual(res_dup_init.returncode, 0)
+        self.assertNotIn("Traceback", res_dup_init.stderr)
+        self.assertIn("Keep my edited work item", atlas_now.read_text(encoding="utf-8"))
+
+        # Hydrate directly without force raises FileExistsError cleanly.
+        with self.assertRaises(FileExistsError):
+            hydrate_society(self.paths, {"user": {"display_name": "OtherName"}})
+
+        # Rerunning WITH --force explicitly updates files cleanly.
+        res_force = self._run_cli("setup", "--quick", "--force", "--name", "UpdatedAlex")
+        self.assertEqual(res_force.returncode, 0, res_force.stderr)
+        cfg = json.loads(self.paths.society_config.read_text(encoding="utf-8"))
+        self.assertEqual(cfg["user"]["display_name"], "UpdatedAlex")
+
+    def test_personal_goal_routing_comma_preservation_and_confidential_rules(self) -> None:
+        rc = society_main(
+            [
+                "--root",
+                str(self.root),
+                "setup",
+                "--quick",
+                "--name",
+                "Alex",
+                "--personal-goals",
+                "PO role in Austin, remote ok; Save 30% monthly",
+                "--confidential",
+                "Acme",
+            ]
+        )
+        self.assertEqual(rc, 0)
+
+        # Commas preserved cleanly; goals routed to matching personal agent NOW.md files.
+        scout_now = (self.paths.workspace_for("scout") / "ops" / "NOW.md").read_text(encoding="utf-8")
+        self.assertIn("- PO role in Austin, remote ok", scout_now)
+        self.assertNotIn("Ready for initial tasks", scout_now)
+
+        penny_now = (self.paths.workspace_for("penny") / "ops" / "NOW.md").read_text(encoding="utf-8")
+        self.assertIn("- Save 30% monthly", penny_now)
+
+        # Bare confidential name expanded cleanly AND default baseline rule kept.
+        rules_text = self.paths.rules_file.read_text(encoding="utf-8")
+        self.assertIn("Never mention 'Acme' in public repos, resumes, or external outputs.", rules_text)
+        self.assertIn("Never expose private employer, team, or client names", rules_text)
+
+    def test_interactive_defaults_agent_view_to_no_and_tracebacks_suppressed(self) -> None:
+        with patch("builtins.input", side_effect=["", "", "", "", "", ""]):
+            data, enable_av = interactive_interview()
+        self.assertFalse(enable_av)
+        self.assertEqual(data["user"]["communication_style"], "Short plain bullets, outcome-first.")
+
+        # Common mistake 1: `run` before setup -> clean error, no traceback.
+        bad_run = self._run_cli("run", "--agent", "scout")
+        self.assertNotEqual(bad_run.returncode, 0)
+        self.assertIn("Error:", bad_run.stderr)
+        self.assertNotIn("Traceback", bad_run.stderr)
+
+        # Common mistake 2: `view` before setup -> clean error, no traceback.
+        bad_view = self._run_cli("view", "--dry-run")
+        self.assertNotEqual(bad_view.returncode, 0)
+        self.assertIn("not set up yet", bad_view.stderr)
+        self.assertNotIn("Traceback", bad_view.stderr)
+
+        # Common mistake 3: `setup` without a terminal (closed stdin) -> clean error, no traceback.
+        closed_setup = self._run_cli("setup", stdin_text="")
+        self.assertNotEqual(closed_setup.returncode, 0)
+        self.assertIn("Error:", closed_setup.stderr)
+        self.assertNotIn("Traceback", closed_setup.stderr)
+
+        # Common mistake 4: `panel` without a TTY -> clean error, no traceback.
+        bad_panel = self._run_cli("panel", stdin_text="")
+        self.assertNotEqual(bad_panel.returncode, 0)
+        self.assertIn("terminal TTY", bad_panel.stderr)
+        self.assertNotIn("Traceback", bad_panel.stderr)
+
+    def test_view_deduplicates_launches_with_standin_claude(self) -> None:
+        hydrate_society(
+            self.paths,
+            {"user": {"display_name": "Alex"}, "work": {"summary": "Plan"}, "personal": {"goals": []}},
+        )
+
+        # Stand-in `claude` binary that logs every call to a log file.
+        fake_bin = self.root / "fake_bin"
+        fake_bin.mkdir()
+        call_log = self.root / "claude_calls.log"
+        fake_claude = fake_bin / "claude"
+        fake_claude.write_text(
+            f"#!/usr/bin/env bash\necho \"$PWD :: $*\" >> {call_log}\n",
+            encoding="utf-8",
+        )
+        fake_claude.chmod(0o755)
+        custom_path = f"{fake_bin}:{os.environ.get('PATH', '')}"
+
+        # First `view --boot-only` spawns 6 agents once.
+        first = self._run_cli("view", "--boot-only", extra_env={"PATH": custom_path})
+        self.assertEqual(first.returncode, 0, first.stderr)
+        lines1 = call_log.read_text(encoding="utf-8").strip().splitlines()
+        self.assertEqual(len(lines1), 6)
+
+        # Second `view --boot-only` skips all 6 already-booted agents -> still 6 total calls!
+        second = self._run_cli("view", "--boot-only", extra_env={"PATH": custom_path})
+        self.assertEqual(second.returncode, 0, second.stderr)
+        payload2 = json.loads(second.stdout)
+        self.assertEqual(payload2["boot_commands"], [])
+        self.assertEqual(len(payload2["skipped_already_booted"]), 6)
+        lines2 = call_log.read_text(encoding="utf-8").strip().splitlines()
+        self.assertEqual(len(lines2), 6)
+
+        # Explicit `--respawn` forces launching again cleanly.
+        third = self._run_cli("view", "--boot-only", "--respawn", extra_env={"PATH": custom_path})
+        self.assertEqual(third.returncode, 0, third.stderr)
+        lines3 = call_log.read_text(encoding="utf-8").strip().splitlines()
+        self.assertEqual(len(lines3), 12)
+
     def test_repo_root_claude_and_agent_view_configs(self) -> None:
         root_settings = json.loads((PACKAGE_ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
         self.assertEqual(root_settings["worktree"]["bgIsolation"], "none")
@@ -66,7 +250,6 @@ class AgentSocietyTests(unittest.TestCase):
             self.assertTrue(subagent_md.is_file(), f"Missing root subagent {subagent_md}")
 
         fake_home = self.root / "fake_home"
-        fake_home.mkdir()
         user_settings = fake_home / ".claude" / "settings.json"
         user_settings.parent.mkdir(parents=True)
         user_settings.write_text('{"model": "sonnet"}\n', encoding="utf-8")
@@ -116,19 +299,17 @@ class AgentSocietyTests(unittest.TestCase):
                 "--work-tasks",
                 "Verify Q1 widget spec",
                 "--personal-goals",
-                "GuitarPracticeDaily 20 mins",
+                "Study GuitarPracticeDaily 20 mins",
                 "--confidential",
-                "AcmeCorp, WidgetClient",
+                "AcmeCorp; WidgetClient",
             ]
         )
         self.assertEqual(rc, 0)
         self.assertEqual(society_main(["--root", str(self.root), "doctor"]), 0)
 
-        # Verify custom root generated .claude/settings.json + subagents
         self.assertTrue((self.paths.root / ".claude" / "settings.json").is_file())
         self.assertTrue((self.paths.root / ".claude" / "agents" / "scout.md").is_file())
 
-        # Verify strict MCP split & bgIsolation="none" between work (atlas) and personal workspaces.
         atlas_mcp = json.loads((self.paths.workspace_for("atlas") / ".mcp.json").read_text(encoding="utf-8"))
         self.assertIn("corp-tracker", atlas_mcp["mcpServers"])
         self.assertIn("music-player", atlas_mcp["mcpServers"])
@@ -150,7 +331,6 @@ class AgentSocietyTests(unittest.TestCase):
             self.assertIn(".mcp.json", gi_text)
             self.assertIn(".codex/", gi_text)
 
-        # Verify Claude SessionStart uses hookSpecificOutput.additionalContext
         scout_claude_start = handle_hook(
             self.paths,
             "SessionStart",
@@ -160,7 +340,6 @@ class AgentSocietyTests(unittest.TestCase):
         self.assertEqual(scout_claude_start["hookSpecificOutput"]["hookEventName"], "SessionStart")
         self.assertIn("[Hot State (scout/ops/NOW.md)]", scout_claude_start["hookSpecificOutput"]["additionalContext"])
 
-        # Verify Claude UserPromptSubmit recalls personal goals cleanly and never leaks work_memory
         claude_prompt = handle_hook(
             self.paths,
             "PreInvocation",
@@ -174,7 +353,6 @@ class AgentSocietyTests(unittest.TestCase):
         self.assertEqual(claude_prompt["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit")
         self.assertIn("GuitarPracticeDaily", claude_prompt["hookSpecificOutput"]["additionalContext"])
 
-        # Verify FTS5 work-vs-personal isolation directly.
         cfg = json.loads(self.paths.society_config.read_text(encoding="utf-8"))
         con = connect_db(self.paths.db_path)
         try:
@@ -183,7 +361,6 @@ class AgentSocietyTests(unittest.TestCase):
         finally:
             con.close()
 
-        # Verify panel snapshot & Agent View dry-run launch plan
         snap = render_panel_snapshot(self.paths)
         self.assertIn("atlas", snap)
         self.assertIn("bridge", snap)
@@ -192,9 +369,6 @@ class AgentSocietyTests(unittest.TestCase):
         self.assertTrue(plan["boot_only"])
         self.assertIsNone(plan["view_command"])
         self.assertEqual(plan["boot_commands"][0]["cmd"][:4], ["claude", "--bg", "--name", "atlas"])
-
-        full_plan = launch_claude_agent_view(self.paths, agents=["atlas", "scout"], dry_run=True)
-        self.assertEqual(full_plan["view_command"], ["claude", "agents", "--cwd", str(self.paths.root)])
 
     def test_handover_import_redacts_secrets_and_supports_markdown_fallback(self) -> None:
         raw_with_secret = (
@@ -272,7 +446,6 @@ class AgentSocietyTests(unittest.TestCase):
         note_path.parent.mkdir(parents=True, exist_ok=True)
         note_path.write_text("# Rust Ownership\n\nBorrowCheckerNotes help avoid memory bugs.\n", encoding="utf-8")
 
-        # Claude Code passes `tool_input.file_path`
         handle_hook(
             self.paths,
             "PostToolUse",
@@ -280,16 +453,9 @@ class AgentSocietyTests(unittest.TestCase):
             client="claude",
         )
 
-        env = dict(os.environ)
-        env["AGENT_SOCIETY_HOME"] = str(self.root)
-        proc = subprocess.run(
-            [sys.executable, str(PACKAGE_ROOT / "bin" / "society.py"), "query", "BorrowCheckerNotes", "--scope", "personal"],
-            env=env,
-            text=True,
-            capture_output=True,
-            check=True,
-        )
-        qres = json.loads(proc.stdout)
+        qres_proc = self._run_cli("query", "BorrowCheckerNotes", "--scope", "personal")
+        self.assertEqual(qres_proc.returncode, 0, qres_proc.stderr)
+        qres = json.loads(qres_proc.stdout)
         self.assertEqual(qres["count"], 1)
 
         backup_repo = self.root / "backup-git"

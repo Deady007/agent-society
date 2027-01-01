@@ -232,12 +232,20 @@ def configure_claude_agent_view(user_home: Path | None = None, enabled: bool = T
     settings_path = claude_dir / "settings.json"
     data: dict[str, Any] = {}
     if settings_path.is_file():
-        try:
-            loaded = json.loads(settings_path.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                data = loaded
-        except (OSError, json.JSONDecodeError):
-            data = {}
+        raw_text = settings_path.read_text(encoding="utf-8")
+        if raw_text.strip():
+            try:
+                loaded = json.loads(raw_text)
+            except json.JSONDecodeError as exc:
+                raise ValueError(
+                    f"Existing {settings_path} has invalid JSON ({exc.msg} at line {exc.lineno}, col {exc.colno}). "
+                    "Fix or back it up first so your existing Claude settings are not overwritten."
+                ) from exc
+            if not isinstance(loaded, dict):
+                raise ValueError(
+                    f"Existing {settings_path} must contain a JSON object; refusing to overwrite it."
+                )
+            data = loaded
     data["defaultToAgentsView"] = bool(enabled)
     settings_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
     return settings_path

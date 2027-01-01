@@ -23,6 +23,7 @@ from core.handover import (  # noqa: E402
     hydrate_society,
     interactive_interview,
     parse_handover_bundle,
+    split_user_items,
 )
 from core.memory_engine import allowed_scopes_for_agent, connect_db, handle_hook, search_memory, sync_index  # noqa: E402
 from core.panel import launch_claude_agent_view, render_panel_snapshot, run_terminal_panel  # noqa: E402
@@ -32,20 +33,22 @@ from core.sync_git import sync_branches  # noqa: E402
 
 
 def _build_payload_from_args(args: argparse.Namespace) -> dict[str, Any]:
+    work_tasks = split_user_items(args.work_tasks)
+    if not work_tasks and args.work_summary:
+        work_tasks = split_user_items(args.work_summary)
     return {
         "user": {
             "display_name": args.name or os.environ.get("USER") or "User",
             "timezone": args.timezone or detect_local_timezone(),
             "communication_style": args.style or "Short plain bullets, outcome-first.",
-            "confidentiality_rules": [c.strip() for c in (args.confidential or "").split(",") if c.strip()]
-            or ["Never expose private employer or client names in public repos."],
+            "confidentiality_rules": split_user_items(args.confidential),
         },
         "work": {
             "summary": args.work_summary or "",
-            "active_tasks": [t.strip() for t in (args.work_tasks or "").split(",") if t.strip()],
+            "active_tasks": work_tasks,
         },
         "personal": {
-            "goals": [g.strip() for g in (args.personal_goals or "").split(",") if g.strip()],
+            "goals": split_user_items(args.personal_goals),
         },
         "environment": {
             "mode": "server" if getattr(args, "server", False) else "local",
@@ -63,8 +66,41 @@ def _build_payload_from_args(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+def _confirm_overwrite_if_needed(paths: Any, force: bool, interactive_prompt: bool) -> tuple[bool, bool]:
+    """Return (should_continue, effective_force) without silently wiping initialized workspaces."""
+    cfg = load_society_config(paths)
+    if not paths.society_config.is_file() or not bool(cfg.get("onboarded", False)):
+        return True, force
+    if force:
+        return True, True
+    if not interactive_prompt:
+        raise FileExistsError(
+            f"Setup already exists at {paths.society_config}. "
+            "Pass --force if you want to overwrite existing config and task lists (workspaces/*/ops/NOW.md)."
+        )
+    try:
+        ans = input(
+            f"Setup already exists at {paths.society_config}. Reset and overwrite existing config and task lists? (y/N): "
+        ).strip().lower()
+    except EOFError as exc:
+        raise EOFError(
+            f"Setup already exists at {paths.society_config} and stdin has no terminal. Pass --force to overwrite."
+        ) from exc
+    if ans not in {"y", "yes"}:
+        print("Setup cancelled; existing workspaces and task lists kept intact.")
+        return False, False
+    return True, True
+
+
 def _cmd_init(args: argparse.Namespace) -> int:
     paths = resolve_paths(args.root)
+    ok, eff_force = _confirm_overwrite_if_needed(
+        paths,
+        force=args.force,
+        interactive_prompt=not args.non_interactive,
+    )
+    if not ok:
+        return 0
     enable_av = bool(args.enable_agent_view)
     if args.non_interactive:
         payload = _build_payload_from_args(args)
@@ -74,22 +110,20 @@ def _cmd_init(args: argparse.Namespace) -> int:
         if args.server:
             payload["environment"]["mode"] = "server"
 
-    res = hydrate_society(paths, payload, enable_claude_agent_view=enable_av)
+    res = hydrate_society(paths, payload, enable_claude_agent_view=enable_av, force=eff_force)
     print(json.dumps(res, indent=2))
     return 0
 
 
 def _cmd_setup(args: argparse.Namespace) -> int:
     paths = resolve_paths(args.root)
-    if (
-        paths.society_config.is_file()
-        and not args.quick
-        and not args.force
-    ):
-        ans = input(f"Setup already exists at {paths.society_config}. Reset and overwrite workspaces/config? (y/N): ").strip().lower()
-        if ans not in {"y", "yes"}:
-            print("Setup cancelled. Run `./bin/society view` or `./bin/society panel` to use existing agents.")
-            return 0
+    ok, eff_force = _confirm_overwrite_if_needed(
+        paths,
+        force=args.force,
+        interactive_prompt=not args.quick,
+    )
+    if not ok:
+        return 0
     enable_av = bool(args.enable_agent_view)
     if args.quick:
         payload = _build_payload_from_args(args)
@@ -99,7 +133,7 @@ def _cmd_setup(args: argparse.Namespace) -> int:
         if args.server:
             payload["environment"]["mode"] = "server"
 
-    res = hydrate_society(paths, payload, enable_claude_agent_view=enable_av)
+    res = hydrate_society(paths, payload, enable_claude_agent_view=enable_av, force=eff_force)
     print("\nSetup complete!")
     print(json.dumps(res, indent=2))
     if not args.quick:
@@ -115,8 +149,11 @@ def _cmd_onboard(args: argparse.Namespace) -> int:
     if args.show_prompt:
         print(interview_file.read_text(encoding="utf-8"))
         return 0
+    ok, eff_force = _confirm_overwrite_if_needed(paths, force=args.force, interactive_prompt=True)
+    if not ok:
+        return 0
     payload, enable_av = interactive_interview()
-    res = hydrate_society(paths, payload, enable_claude_agent_view=enable_av)
+    res = hydrate_society(paths, payload, enable_claude_agent_view=enable_av, force=eff_force)
     print(json.dumps(res, indent=2))
     return 0
 
@@ -130,9 +167,12 @@ def _cmd_handover_prompt(args: argparse.Namespace) -> int:
 
 def _cmd_import_handover(args: argparse.Namespace) -> int:
     paths = resolve_paths(args.root)
+    ok, eff_force = _confirm_overwrite_if_needed(paths, force=args.force, interactive_prompt=False)
+    if not ok:
+        return 0
     raw = sys.stdin.read() if args.file == "-" else Path(args.file).expanduser().read_text(encoding="utf-8")
     parsed, secret_hits = parse_handover_bundle(raw, allow_redaction=args.allow_redaction)
-    res = hydrate_society(paths, parsed, enable_claude_agent_view=args.enable_agent_view)
+    res = hydrate_society(paths, parsed, enable_claude_agent_view=args.enable_agent_view, force=eff_force)
     res["redacted_secret_types"] = secret_hits
     print(json.dumps(res, indent=2))
     return 0
@@ -158,6 +198,7 @@ def _cmd_view(args: argparse.Namespace) -> int:
         agents=agents,
         boot=not args.no_boot,
         boot_only=args.boot_only,
+        respawn=args.respawn,
         all_projects=args.all_projects,
         enable_default=args.enable_default,
         dry_run=args.dry_run,
@@ -219,8 +260,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
     paths = resolve_paths(args.root)
     cfg = load_society_config(paths)
     ws = paths.workspace_for(args.agent)
-    if not ws.is_dir():
-        raise FileNotFoundError(f"Workspace for '{args.agent}' not initialized at {ws}. Run `./setup.sh` first.")
+    if not paths.society_config.is_file() or not bool(cfg.get("onboarded", False)) or not ws.is_dir():
+        raise FileNotFoundError(
+            f"Workspace for '{args.agent}' is not set up yet (expected {ws}). Run `./setup.sh` or `./bin/society init` first."
+        )
 
     cli_choice = args.cli
     if cli_choice == "auto":
@@ -307,13 +350,18 @@ def _add_profile_flags(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--name")
     ap.add_argument("--timezone")
     ap.add_argument("--style")
-    ap.add_argument("--work-summary")
-    ap.add_argument("--work-tasks")
-    ap.add_argument("--personal-goals")
-    ap.add_argument("--confidential")
-    ap.add_argument("--clis")
-    ap.add_argument("--agents")
-    ap.add_argument("--enable-agent-view", action="store_true", help="Set defaultToAgentsView=true in ~/.claude/settings.json")
+    ap.add_argument("--work-summary", help="Work role and summary")
+    ap.add_argument("--work-tasks", help="Active work tasks separated by ';'")
+    ap.add_argument("--personal-goals", help="Personal goals separated by ';'")
+    ap.add_argument("--confidential", help="Private company/client names separated by ';'")
+    ap.add_argument("--clis", help="Comma-separated CLI names (e.g. claude,codex)")
+    ap.add_argument("--agents", help="Comma-separated agent names")
+    ap.add_argument(
+        "--enable-agent-view",
+        action="store_true",
+        help="Set defaultToAgentsView=true globally in ~/.claude/settings.json",
+    )
+    ap.add_argument("--force", action="store_true", help="Overwrite existing config/workspaces if already set up")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -327,11 +375,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_setup = sub.add_parser("setup", help="Simple guided setup (or --quick with smart defaults)")
     p_setup.add_argument("--quick", action="store_true", help="Accept smart OS defaults with zero prompts")
-    p_setup.add_argument("--force", action="store_true", help="Overwrite existing config without prompting")
     _add_profile_flags(p_setup)
 
     p_onb = sub.add_parser("onboard", help="Run onboarding interview or print the interview prompt")
     p_onb.add_argument("--show-prompt", action="store_true")
+    p_onb.add_argument("--force", action="store_true", help="Overwrite existing setup")
 
     sub.add_parser("handover-prompt", help="Print the copy-paste CLI-to-server handover prompt")
 
@@ -339,17 +387,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_imp.add_argument("file", help="Path to handover .md/.json file or '-' for stdin")
     p_imp.add_argument("--allow-redaction", action="store_true", help="Automatically redact secret tokens on import")
     p_imp.add_argument("--enable-agent-view", action="store_true")
+    p_imp.add_argument("--force", action="store_true", help="Overwrite existing setup")
 
     p_adp = sub.add_parser("adapters", help="Regenerate Claude, Codex, and Antigravity adapters")
     p_adp.add_argument("--enable-agent-view", action="store_true")
     p_adp.add_argument("--disable-agent-view", action="store_true")
 
-    p_view = sub.add_parser("view", aliases=["agent-view"], help="Boot agents and open Claude Code Left-Panel Agent View")
+    p_view = sub.add_parser("view", aliases=["agent-view"], help="Boot agents once and open Claude Code Agent View")
     p_view.add_argument("--agents", help="Comma-separated agent list (default: all enabled)")
     p_view.add_argument("--no-boot", action="store_true", help="Open claude agents without spawning background sessions")
-    p_view.add_argument("--boot-only", action="store_true", help="Boot background agents and exit without opening interactive TUI")
+    p_view.add_argument("--boot-only", action="store_true", help="Boot background agents and exit without opening TUI")
+    p_view.add_argument("--respawn", action="store_true", help="Force re-spawning agents even if already booted")
     p_view.add_argument("--all-projects", action="store_true", help="Show all Claude background projects, not only --cwd")
-    p_view.add_argument("--enable-default", action="store_true", help="Set defaultToAgentsView=true in ~/.claude/settings.json")
+    p_view.add_argument(
+        "--enable-default",
+        action="store_true",
+        help="Set defaultToAgentsView=true globally in ~/.claude/settings.json",
+    )
     p_view.add_argument("--dry-run", action="store_true", help="Print commands without spawning claude")
 
     p_panel = sub.add_parser("panel", help="Open universal terminal left-panel agent switcher (works on SSH/Codex/Claude)")
@@ -404,7 +458,14 @@ def main(argv: list[str] | None = None) -> int:
         "doctor": _cmd_doctor,
         "sync-git": _cmd_sync_git,
     }
-    return handlers[args.cmd](args)
+    try:
+        return handlers[args.cmd](args)
+    except KeyboardInterrupt:
+        print("\nCancelled.", file=sys.stderr)
+        return 130
+    except (ValueError, FileNotFoundError, FileExistsError, RuntimeError, EOFError, json.JSONDecodeError, OSError) as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return 1
 
 
 if __name__ == "__main__":

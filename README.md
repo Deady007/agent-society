@@ -7,13 +7,13 @@ Portable multi-agent harness with isolated **work vs personal** workspaces, pers
 ```bash
 git clone https://github.com/Deady007/agent-society.git
 cd agent-society
-./setup.sh            # 6 quick questions (or `./setup.sh --quick --enable-agent-view`)
+./setup.sh            # 6 quick questions (Enter accepts defaults; global Agent View defaults to No)
 ```
 
 Then open the **left panel**:
 
 ```bash
-# Option A: Native Claude Code Left-Panel Agent View (boots agents + opens `claude agents`)
+# Option A: Native Claude Code Left-Panel Agent View (boots agents once + opens `claude agents`)
 ./bin/society view
 
 # Option B: Universal Terminal Left-Panel UI (works on SSH servers, Codex, Gemini, Claude, or shell)
@@ -33,15 +33,15 @@ Or run `claude` straight inside the cloned folder — hooks, subagents, and onbo
   --name "<Name>" \
   --style "<Style>" \
   --work-summary "<Role>" \
-  --work-tasks "<Task 1, Task 2>" \
-  --personal-goals "<Goal 1, Goal 2>" \
-  --confidential "<Private names>" \
-  --enable-agent-view
+  --work-tasks "<Task 1; Task 2>" \
+  --personal-goals "<Goal 1; Goal 2>" \
+  --confidential "<Private names>"
+  # Add --enable-agent-view ONLY if user chose Yes to changing global ~/.claude/settings.json
 ./bin/society doctor
 ./bin/society view --boot-only
 ```
 
-- Tell the user to open **`claude agents --cwd .`** (or plain **`claude`** if `--enable-agent-view` was set) for the Left Panel, or **`./bin/society panel`** on any shell.
+- Tell the user to open **`./bin/society view`** (or `claude agents --cwd .`) for the Left Panel, or **`./bin/society panel`** on any shell.
 
 ## The 6 Isolated Agents
 
@@ -54,11 +54,18 @@ Or run `claude` straight inside the cloned folder — hooks, subagents, and onbo
 | `studio` | `personal` | Content formats, daily learning logs, public-safe storytelling |
 | `bridge` | `personal` | Cross-CLI adapters (`CLAUDE.md`, `AGENTS.md`, `.mcp.json`, `.codex/config.toml`) & strict isolation |
 
+## Safety Guarantees
+
+- **Safe Reruns:** Running `setup`, `init`, or `import-handover` never overwrites an existing setup or `workspaces/*/ops/NOW.md` unless you explicitly pass `--force`.
+- **Safe Global Settings:** If `~/.claude/settings.json` has invalid JSON (for example a trailing comma), `--enable-agent-view` stops with an error instead of replacing your file.
+- **No Duplicate `view` Sessions:** `./bin/society view` tracks booted agents per host session so rerunning `view` does not spawn duplicates (use `--respawn` to force a fresh spawn).
+- **Clean Errors:** Common mistakes (`run` before `setup`, `view` before `setup`, `panel` without a terminal, or closed stdin) print a concise error message with no Python traceback.
+
 ## Claude Code Agent View & Worktree Isolation
 
 - Every generated `.claude/settings.json` sets `"worktree": {"bgIsolation": "none"}` so `claude --bg` sessions edit their real `workspaces/<agent>/` directory instead of creating git worktrees that miss gitignored workspaces.
 - Both `SessionStart`, `UserPromptSubmit`, and `PostToolUse` hooks natively return Claude Code's `hookSpecificOutput.additionalContext` (`--client claude`) AND Antigravity's `injectSteps` (`--client antigravity`).
-- Pass `--enable-agent-view` (during `setup`, `init`, or `view`) to set `"defaultToAgentsView": true` in `~/.claude/settings.json` so plain `claude` opens the left-panel Agent View automatically.
+- Only pass `--enable-agent-view` if you want plain `claude` to open Agent View globally across all projects (`defaultToAgentsView=true` in `~/.claude/settings.json`).
 - Want only 1–2 background agents running to conserve quota? Run `./bin/society view --agents atlas,scout`.
 
 ## Shared Server Setup & Handover From Another CLI
@@ -71,7 +78,7 @@ When moving context from your normal laptop CLI to another machine or a shared L
 
 # 2. On the shared server (isolated per Linux user via AGENT_SOCIETY_HOME):
 export AGENT_SOCIETY_HOME="$HOME/.agent-society"
-./bin/society import-handover handover.md --allow-redaction --enable-agent-view
+./bin/society import-handover handover.md --allow-redaction
 ./bin/society doctor
 ./bin/society panel
 ```
@@ -81,12 +88,12 @@ export AGENT_SOCIETY_HOME="$HOME/.agent-society"
 | Command | Purpose |
 | :--- | :--- |
 | `./setup.sh` | Fast interactive setup (`--quick`, `--force`, `--server`, `--enable-agent-view`) |
-| `./bin/society view` | Boot background agents and open Claude Code Agent View (`--boot-only` for scripts) |
+| `./bin/society view` | Boot background agents once and open Claude Agent View (`--boot-only`, `--respawn`) |
 | `./bin/society panel` | Open 2-pane terminal left-panel switcher (`--snapshot` for text preview) |
 | `./bin/society run --agent <name> --cli <auto\|claude\|codex\|agy>` | Open one agent directly |
-| `./bin/society init` | Scriptable onboarding (`--non-interactive`) |
+| `./bin/society init` | Scriptable onboarding (`--non-interactive`, `--force`) |
 | `./bin/society handover-prompt` | Print the universal CLI-to-server handover prompt |
-| `./bin/society import-handover <file>` | Import handover JSON/Markdown (`--allow-redaction` scrubs tokens) |
+| `./bin/society import-handover <file>` | Import handover JSON/Markdown (`--allow-redaction`, `--force`) |
 | `./bin/society adapters` | Regenerate Claude, Codex, and Antigravity configs |
 | `./bin/society query "<terms>" --scope <work\|personal>` | Search isolated FTS5 memory |
 | `./bin/society doctor` | Validate adapters, JSON/TOML, `bgIsolation`, and secret hygiene |

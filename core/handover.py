@@ -18,6 +18,31 @@ from core.secret_guard import find_secret_matches, redact
 
 BEGIN_MARKER = "--- BEGIN AGENT SOCIETY HANDOVER ---"
 END_MARKER = "--- END AGENT SOCIETY HANDOVER ---"
+DEFAULT_CONFIDENTIALITY_RULE = (
+    "Never expose private employer, team, or client names in public repos, resumes, or external outputs."
+)
+
+PERSONAL_AGENT_KEYWORDS: dict[str, tuple[str, ...]] = {
+    "scout": (
+        "job", "career", "role", "resume", "cv", "interview", "hire", "hiring",
+        "salary", "remote", "company", "product owner", "po ", "switch", "portfolio",
+    ),
+    "penny": (
+        "budget", "finance", "money", "save", "saving", "savings", "runway",
+        "debt", "emi", "expense", "invest", "tax", "bank", "income", "spend",
+    ),
+    "nirvana": (
+        "learn", "learning", "read", "reading", "book", "study", "course",
+        "research", "paper", "notes", "skill", "mental model",
+    ),
+    "studio": (
+        "content", "post", "video", "reel", "youtube", "instagram", "linkedin",
+        "blog", "creator", "social", "newsletter", "script",
+    ),
+    "bridge": (
+        "sync", "cli", "claude", "codex", "antigravity", "mcp", "adapter", "server",
+    ),
+}
 
 
 def detect_local_timezone() -> str:
@@ -47,6 +72,62 @@ def detect_local_timezone() -> str:
     except (OSError, subprocess.SubprocessError):
         pass
     return "UTC"
+
+
+def split_user_items(raw: str | None) -> list[str]:
+    """Split user-entered list items by semicolon or newline so commas inside sentences stay intact."""
+    if not raw:
+        return []
+    return [part.strip() for part in re.split(r"[;\n]+", raw) if part.strip()]
+
+
+def format_confidentiality_rules(raw_items: list[str] | None) -> list[str]:
+    """Turn bare entity names into explicit rules while always preserving the default baseline rule."""
+    formatted: list[str] = []
+    seen: set[str] = set()
+    rule_starters = ("never ", "do not ", "don't ", "keep ", "avoid ", "mask ", "omit ")
+
+    for raw in raw_items or []:
+        item = str(raw).strip()
+        if not item:
+            continue
+        low = item.lower()
+        if low.startswith(rule_starters) or len(item.split()) >= 5:
+            rule = item if item.endswith((".", "!")) else f"{item}."
+        else:
+            rule = f"Never mention '{item}' in public repos, resumes, or external outputs."
+        if rule not in seen:
+            seen.add(rule)
+            formatted.append(rule)
+
+    if DEFAULT_CONFIDENTIALITY_RULE not in seen:
+        formatted.append(DEFAULT_CONFIDENTIALITY_RULE)
+    return formatted
+
+
+def route_personal_goals(goals: list[str]) -> tuple[dict[str, list[str]], list[str]]:
+    """Route personal goals to matching personal agents; return (routed_by_agent, unrouted_goals)."""
+    routed: dict[str, list[str]] = {k: [] for k in PERSONAL_AGENT_KEYWORDS}
+    unrouted: list[str] = []
+
+    for goal in goals:
+        g = str(goal).strip()
+        if not g:
+            continue
+        padded = f" {g.lower()} "
+        matched_any = False
+        for agent, keywords in PERSONAL_AGENT_KEYWORDS.items():
+            if any(
+                (kw if kw.endswith(" ") else kw) in padded
+                and (re.search(rf"\b{re.escape(kw.strip())}\b", padded) if " " not in kw.strip() else kw.strip() in padded)
+                for kw in keywords
+            ):
+                routed[agent].append(g)
+                matched_any = True
+        if not matched_any:
+            unrouted.append(g)
+
+    return routed, unrouted
 
 
 def _strip_fences(raw: str) -> str:
@@ -169,7 +250,24 @@ def _render_agent_guide(agent: str, meta: dict[str, Any], cfg: dict[str, Any]) -
 {extra_block}"""
 
 
-def _render_agent_now(agent: str, meta: dict[str, Any], handover: dict[str, Any]) -> str:
+def _dedupe_preserve(items: list[str]) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for item in items:
+        clean = str(item).strip()
+        if clean and clean not in seen:
+            seen.add(clean)
+            out.append(clean)
+    return out
+
+
+def _render_agent_now(
+    agent: str,
+    meta: dict[str, Any],
+    handover: dict[str, Any],
+    routed_goals: dict[str, list[str]],
+    unrouted_goals: list[str],
+) -> str:
     today = dt.date.today().isoformat()
     scope = str(meta.get("scope") or "personal")
     agent_notes = ((handover.get("agent_notes") or {}).get(agent) or [])
@@ -178,21 +276,20 @@ def _render_agent_now(agent: str, meta: dict[str, Any], handover: dict[str, Any]
 
     if scope == "work":
         work = handover.get("work") or {}
-        tasks = list(work.get("active_tasks") or []) + list(agent_notes)
+        tasks = _dedupe_preserve(list(work.get("active_tasks") or []) + list(agent_notes))
         summary = str(work.get("summary") or meta.get("role_summary") or "").strip()
     else:
         personal = handover.get("personal") or {}
-        tasks = list(agent_notes) or list(personal.get(agent) or [])
-        if not tasks and agent == "scout":
-            tasks = list(personal.get("career") or [])
-        elif not tasks and agent == "penny":
-            tasks = list(personal.get("finance") or [])
-        elif not tasks and agent == "nirvana":
-            tasks = list(personal.get("learning") or [])
-        elif not tasks and agent == "studio":
-            tasks = list(personal.get("creator") or [])
-        elif not tasks and agent == "bridge":
-            tasks = ["Keep Claude Code, Codex CLI, Antigravity, and server wrappers synced cleanly."]
+        explicit = list(agent_notes) + list(personal.get(agent) or [])
+        alias_map = {"scout": "career", "penny": "finance", "nirvana": "learning", "studio": "creator"}
+        if agent in alias_map:
+            explicit.extend(list(personal.get(alias_map[agent]) or []))
+        explicit.extend(routed_goals.get(agent) or [])
+        if agent != "bridge":
+            explicit.extend(unrouted_goals)
+        elif not explicit:
+            explicit = ["Keep Claude Code, Codex CLI, Antigravity, and server wrappers synced cleanly."]
+        tasks = _dedupe_preserve(explicit)
         summary = str(meta.get("role_summary") or "").strip()
 
     task_lines = "\n".join(f"- {t}" for t in tasks) if tasks else "- Ready for initial tasks."
@@ -214,9 +311,22 @@ def hydrate_society(
     sync_adapters_flag: bool = True,
     enable_claude_agent_view: bool = False,
     claude_user_home: Path | None = None,
+    force: bool = False,
 ) -> dict[str, Any]:
     """Apply onboarding/handover context to config, workspaces, adapters, and FTS5 index."""
-    cfg = load_society_config(paths)
+    existing_cfg = load_society_config(paths)
+    if paths.society_config.is_file() and bool(existing_cfg.get("onboarded", False)) and not force:
+        raise FileExistsError(
+            f"Agent Society is already initialized at {paths.society_config}. "
+            "Pass --force if you want to overwrite existing config and task lists (workspaces/*/ops/NOW.md)."
+        )
+
+    # Validate global Claude settings FIRST so a malformed file aborts before mutating workspaces.
+    claude_settings_path = None
+    if enable_claude_agent_view:
+        claude_settings_path = str(configure_claude_agent_view(user_home=claude_user_home, enabled=True))
+
+    cfg = copy.deepcopy(existing_cfg)
     user_in = handover.get("user") or {}
     cfg["onboarded"] = True
     cfg["user"]["display_name"] = str(user_in.get("display_name") or cfg["user"].get("display_name") or "User")
@@ -225,8 +335,10 @@ def hydrate_society(
     cfg["user"]["communication_style"] = str(
         user_in.get("communication_style") or cfg["user"].get("communication_style")
     )
-    if user_in.get("confidentiality_rules"):
-        cfg["user"]["confidentiality_rules"] = [str(r) for r in user_in["confidentiality_rules"]]
+    raw_conf = user_in.get("confidentiality_rules")
+    cfg["user"]["confidentiality_rules"] = format_confidentiality_rules(
+        list(raw_conf) if isinstance(raw_conf, list) else ([str(raw_conf)] if raw_conf else [])
+    )
 
     env_in = handover.get("environment") or {}
     if env_in.get("mode"):
@@ -254,13 +366,14 @@ def hydrate_society(
 - **Host Mode:** {cfg['environment']['mode']}
 
 ## Confidentiality & Isolation Rules
-{conf_rules or '- Keep private work credentials and client names out of public repos and personal workspaces.'}
+{conf_rules}
 - Personal workspaces (`scout`, `penny`, `nirvana`, `studio`, `bridge`) never read `work_memory` or work MCP tokens.
 """
     paths.rules_file.write_text(redact(rules_text), encoding="utf-8")
 
     personal = handover.get("personal") or {}
-    personal_goals = "\n".join(f"- {g}" for g in (personal.get("goals") or [])) or "- No personal goals logged yet."
+    goals_list = [str(g).strip() for g in (personal.get("goals") or []) if str(g).strip()]
+    personal_goals = "\n".join(f"- {g}" for g in goals_list) or "- No personal goals logged yet."
     (paths.memory_dir / "user-profile.md").write_text(
         redact(
             f"# User Profile & Preferences\n\n"
@@ -288,6 +401,8 @@ def hydrate_society(
             encoding="utf-8",
         )
 
+    routed_goals, unrouted_goals = route_personal_goals(goals_list)
+
     for agent, meta in cfg["agents"].items():
         if not meta.get("enabled", True):
             continue
@@ -300,16 +415,16 @@ def hydrate_society(
             f"# {meta.get('title', agent.title())}\n\n- [GUIDE.md](GUIDE.md)\n- [ops/NOW.md](ops/NOW.md)\n",
             encoding="utf-8",
         )
-        (ws / "ops" / "NOW.md").write_text(redact(_render_agent_now(agent, meta, handover)), encoding="utf-8")
+        (ws / "ops" / "NOW.md").write_text(
+            redact(_render_agent_now(agent, meta, handover, routed_goals, unrouted_goals)),
+            encoding="utf-8",
+        )
         (ws / "ops" / "context-hub.md").write_text(
             f"# {agent.title()} Context Hub\n\nManaged by Agent Society (`{paths.root}`).\n",
             encoding="utf-8",
         )
 
     adapter_summary = sync_adapters(paths) if sync_adapters_flag else []
-    claude_settings_path = None
-    if enable_claude_agent_view:
-        claude_settings_path = str(configure_claude_agent_view(user_home=claude_user_home, enabled=True))
 
     con = connect_db(paths.db_path)
     try:
@@ -330,39 +445,45 @@ def hydrate_society(
 
 
 def interactive_interview(defaults: dict[str, Any] | None = None) -> tuple[dict[str, Any], bool]:
-    """Run a fast 5-question setup interview (Enter accepts smart defaults)."""
+    """Run a fast 6-question setup interview (Enter accepts safe defaults)."""
     base = copy.deepcopy(defaults or {})
     default_user = os.environ.get("USER") or "User"
     detected_tz = detect_local_timezone()
 
     def ask(prompt: str, default: str = "") -> str:
         suffix = f" [{default}]" if default else ""
-        val = input(f"{prompt}{suffix}: ").strip()
+        try:
+            val = input(f"{prompt}{suffix}: ").strip()
+        except EOFError as exc:
+            raise EOFError("Input closed before setup finished. Use `--quick` or `--non-interactive`.") from exc
         return val or default
 
-    print("\n=== Agent Society Quick Setup (press Enter to accept defaults) ===\n")
+    print("\n=== Agent Society Quick Setup (Enter accepts default; separate multiple items with ';') ===\n")
     display_name = ask("1. Display name", str(base.get("display_name") or default_user))
     style = ask("2. Reply style", "Short plain bullets, outcome-first.")
-    work_summary = ask("3. Work role & top task (optional)", "")
-    personal_goals = ask("4. Personal goals (career / finance / learning / content, optional)", "")
-    confidential = ask("5. Private employer/client names to hide in public repos (optional)", "")
-    av_ans = ask("6. Open Claude Code Left-Panel Agent View by default? (y/n)", "y").lower()
+    work_summary = ask("3. Work role & active task(s) (optional, separate multiple with ';')", "")
+    personal_goals = ask("4. Personal goals (career / finance / learning / content, optional, separate with ';')", "")
+    confidential = ask("5. Private employer/client names to never expose publicly (optional, separate with ';')", "")
+    av_ans = ask(
+        "6. Set Agent View as global default for all Claude projects (~/.claude/settings.json)? (y/N)",
+        "n",
+    ).lower()
     enable_av = av_ans in {"y", "yes", "1", "true"}
 
+    work_items = split_user_items(work_summary)
     data = {
         "user": {
             "display_name": display_name or default_user,
             "timezone": detected_tz,
             "communication_style": style,
-            "confidentiality_rules": [c.strip() for c in confidential.split(",") if c.strip()]
-            or ["Never expose private employer or client names in public repos or portfolios."],
+            "confidentiality_rules": split_user_items(confidential),
         },
         "work": {
-            "summary": work_summary,
-            "active_tasks": [work_summary] if work_summary else [],
+            "summary": "; ".join(work_items),
+            "active_tasks": work_items,
         },
         "personal": {
-            "goals": [g.strip() for g in personal_goals.split(",") if g.strip()],
+            "goals": split_user_items(personal_goals),
         },
         "environment": {
             "mode": "local",
