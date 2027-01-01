@@ -34,7 +34,10 @@ from core.paths import resolve_paths  # noqa: E402
 class AgentSocietyTests(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
-        self.root = Path(self.tmp.name)
+        self.root = Path(self.tmp.name) / "society_root"
+        self.empty_home = Path(self.tmp.name) / "empty_home"
+        self.root.mkdir(parents=True, exist_ok=True)
+        self.empty_home.mkdir(parents=True, exist_ok=True)
         self.paths = resolve_paths(self.root)
 
     def tearDown(self) -> None:
@@ -43,6 +46,7 @@ class AgentSocietyTests(unittest.TestCase):
     def _run_cli(self, *args: str, stdin_text: str = "", extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
         env = dict(os.environ)
         env["AGENT_SOCIETY_HOME"] = str(self.root)
+        env["HOME"] = str(self.empty_home)
         if extra_env:
             env.update(extra_env)
         return subprocess.run(
@@ -146,21 +150,17 @@ class AgentSocietyTests(unittest.TestCase):
         self.assertEqual(cfg["user"]["display_name"], "UpdatedAlex")
 
     def test_personal_goal_routing_comma_preservation_and_confidential_rules(self) -> None:
-        rc = society_main(
-            [
-                "--root",
-                str(self.root),
-                "setup",
-                "--quick",
-                "--name",
-                "Alex",
-                "--personal-goals",
-                "PO role in Austin, remote ok; Save 30% monthly",
-                "--confidential",
-                "Acme",
-            ]
+        res = self._run_cli(
+            "setup",
+            "--quick",
+            "--name",
+            "Alex",
+            "--personal-goals",
+            "PO role in Austin, remote ok; Save 30% monthly",
+            "--confidential",
+            "Acme",
         )
-        self.assertEqual(rc, 0)
+        self.assertEqual(res.returncode, 0, res.stderr)
 
         # Commas preserved cleanly; goals routed to matching personal agent NOW.md files.
         scout_now = (self.paths.workspace_for("scout") / "ops" / "NOW.md").read_text(encoding="utf-8")
@@ -295,6 +295,7 @@ class AgentSocietyTests(unittest.TestCase):
         hydrate_society(
             self.paths,
             {"user": {"display_name": "Alex"}, "work": {"summary": "Plan"}, "personal": {"goals": []}},
+            user_home=self.empty_home,
         )
 
         # Stand-in `claude` binary that logs every call to a log file.
@@ -372,29 +373,25 @@ class AgentSocietyTests(unittest.TestCase):
             encoding="utf-8",
         )
 
-        rc = society_main(
-            [
-                "--root",
-                str(self.root),
-                "setup",
-                "--quick",
-                "--server",
-                "--name",
-                "Alex",
-                "--timezone",
-                "UTC",
-                "--work-summary",
-                "ConfidentialWidgetRelease planning",
-                "--work-tasks",
-                "Verify Q1 widget spec",
-                "--personal-goals",
-                "Study GuitarPracticeDaily 20 mins",
-                "--confidential",
-                "AcmeCorp; WidgetClient",
-            ]
+        res_init = self._run_cli(
+            "setup",
+            "--quick",
+            "--server",
+            "--name",
+            "Alex",
+            "--timezone",
+            "UTC",
+            "--work-summary",
+            "ConfidentialWidgetRelease planning",
+            "--work-tasks",
+            "Verify Q1 widget spec",
+            "--personal-goals",
+            "Study GuitarPracticeDaily 20 mins",
+            "--confidential",
+            "AcmeCorp; WidgetClient",
         )
-        self.assertEqual(rc, 0)
-        self.assertEqual(society_main(["--root", str(self.root), "doctor"]), 0)
+        self.assertEqual(res_init.returncode, 0, res_init.stderr)
+        self.assertEqual(self._run_cli("doctor").returncode, 0)
 
         self.assertTrue((self.paths.root / ".claude" / "settings.json").is_file())
         self.assertTrue((self.paths.root / ".claude" / "agents" / "scout.md").is_file())
@@ -461,6 +458,67 @@ class AgentSocietyTests(unittest.TestCase):
         self.assertIsNone(plan["view_command"])
         self.assertEqual(plan["boot_commands"][0]["cmd"][:4], ["claude", "--bg", "--name", "atlas"])
 
+    def test_builtin_and_inherited_skills_split_view_and_workspace_trust_error(self) -> None:
+        fake_home = self.root.parent / "skills_home"
+        work_skill = fake_home / "atlas" / ".agents" / "skills" / "custom-po-spec"
+        work_skill.mkdir(parents=True)
+        (work_skill / "SKILL.md").write_text("---\nname: custom-po-spec\ndescription: PO helper\n---\nWork spec helper\n", encoding="utf-8")
+
+        g_work_skill = fake_home / ".claude" / "skills" / "tracker-helper"
+        g_work_skill.mkdir(parents=True)
+        (g_work_skill / "SKILL.md").write_text("---\nname: tracker-helper\ndescription: Work tracker flow\n---\nReads work_memory\n", encoding="utf-8")
+
+        g_shared_skill = fake_home / ".gemini" / "config" / "skills" / "quick-notes"
+        g_shared_skill.mkdir(parents=True)
+        secret_sample = "xoxb" + "-9999999999-shouldberemoved"
+        (g_shared_skill / "SKILL.md").write_text(f"---\nname: quick-notes\ndescription: Notes\n---\nNote {secret_sample}\n", encoding="utf-8")
+
+        hydrate_society(
+            self.paths,
+            {"user": {"display_name": "Alex"}, "work": {"summary": "PM"}, "personal": {"goals": []}},
+            user_home=fake_home,
+        )
+
+        self.assertTrue((self.paths.workspace_for("atlas") / ".claude" / "skills" / "daily-plan" / "SKILL.md").is_file())
+        self.assertTrue((self.paths.workspace_for("atlas") / ".agents" / "skills" / "daily-plan" / "SKILL.md").is_file())
+        self.assertTrue((self.paths.workspace_for("scout") / ".claude" / "skills" / "career-prep" / "SKILL.md").is_file())
+
+        self.assertTrue((self.paths.workspace_for("atlas") / ".claude" / "skills" / "custom-po-spec" / "SKILL.md").is_file())
+        self.assertTrue((self.paths.workspace_for("atlas") / ".claude" / "skills" / "tracker-helper" / "SKILL.md").is_file())
+        for pers in ("scout", "penny", "nirvana", "studio", "bridge"):
+            self.assertFalse((self.paths.workspace_for(pers) / ".claude" / "skills" / "custom-po-spec").exists())
+            self.assertFalse((self.paths.workspace_for(pers) / ".claude" / "skills" / "tracker-helper").exists())
+            qn = self.paths.workspace_for(pers) / ".claude" / "skills" / "quick-notes" / "SKILL.md"
+            self.assertTrue(qn.is_file())
+            self.assertIn("[REDACTED_SLACK_TOKEN]", qn.read_text(encoding="utf-8"))
+
+        doc_res = self._run_cli("doctor", extra_env={"HOME": str(fake_home)})
+        self.assertEqual(doc_res.returncode, 0, doc_res.stderr)
+        doc_json = json.loads(doc_res.stdout)
+        self.assertIn("custom-po-spec", doc_json["skills_per_agent"]["atlas"])
+        self.assertNotIn("custom-po-spec", doc_json["skills_per_agent"]["scout"])
+
+        split_plan = launch_claude_agent_view(self.paths, agents=["atlas", "scout"], split=True, focus="scout", dry_run=True)
+        self.assertTrue(split_plan["split"])
+        self.assertEqual(split_plan["focus_agent"], "scout")
+        self.assertEqual(split_plan["view_command"][0][0], "tmux")
+        self.assertIn("workspaces/scout", split_plan["view_command"][1][-1])
+
+        fake_bin = self.root.parent / "trust_bin"
+        fake_bin.mkdir()
+        trust_claude = fake_bin / "claude"
+        trust_claude.write_text("#!/usr/bin/env bash\necho 'Workspace not trusted.' >&2\nexit 1\n", encoding="utf-8")
+        trust_claude.chmod(0o755)
+        trust_res = self._run_cli(
+            "view",
+            "--boot-only",
+            extra_env={"PATH": f"{fake_bin}:{os.environ.get('PATH', '')}"},
+        )
+        self.assertEqual(trust_res.returncode, 0)
+        trust_json = json.loads(trust_res.stdout[trust_res.stdout.find("{"):])
+        self.assertTrue(trust_json["needs_trust"])
+        self.assertIn("accept the workspace trust prompt", trust_json["trust_hint"])
+
     def test_handover_import_redacts_secrets_and_supports_markdown_fallback(self) -> None:
         raw_with_secret = (
             f"{BEGIN_MARKER}\n"
@@ -488,21 +546,13 @@ class AgentSocietyTests(unittest.TestCase):
 
         handover_file = self.root / "handover.md"
         handover_file.write_text(raw_with_secret, encoding="utf-8")
-        rc = society_main(
-            [
-                "--root",
-                str(self.root),
-                "import-handover",
-                str(handover_file),
-                "--allow-redaction",
-            ]
-        )
-        self.assertEqual(rc, 0)
+        imp_res = self._run_cli("import-handover", str(handover_file), "--allow-redaction")
+        self.assertEqual(imp_res.returncode, 0, imp_res.stderr)
 
         work_mem = (self.paths.memory_dir / "work-projects.md").read_text(encoding="utf-8")
         self.assertIn("[REDACTED_SLACK_TOKEN]", work_mem)
         self.assertNotIn("xoxb" + "-1234567890", work_mem)
-        self.assertEqual(society_main(["--root", str(self.root), "doctor"]), 0)
+        self.assertEqual(self._run_cli("doctor").returncode, 0)
 
         md_fallback = """
 ## User Profile
@@ -532,6 +582,7 @@ class AgentSocietyTests(unittest.TestCase):
                 "work": {"summary": "OpsLaunch"},
                 "personal": {"goals": ["Learn Rust"]},
             },
+            user_home=self.empty_home,
         )
         note_path = self.paths.workspace_for("nirvana") / "library" / "rust-notes.md"
         note_path.parent.mkdir(parents=True, exist_ok=True)

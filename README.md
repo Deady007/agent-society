@@ -12,15 +12,20 @@ claude                # Or run `./setup.sh` in terminal; analyzes existing CLI m
 
 Inside Claude Code, opening the repo triggers first-run discovery automatically — or type **`/interview`** / **`/setup`** anytime to get interactive option choices right under the prompt bar (`AskUserQuestion`).
 
-Then open the **left panel**:
+Then open the **left / side panel**:
 
 ```bash
-# Option A: Native Claude Code Left-Panel Agent View (boots agents once + opens `claude agents`)
+# Option A: Always-visible Side-by-Side View (requires tmux: left = Agent View, right = active agent chat)
+./bin/society view --split
+
+# Option B: Native Claude Code Agent View (press Space for side peek panel, Enter for full chat)
 ./bin/society view
 
-# Option B: Universal Terminal Left-Panel UI (works on SSH servers, Codex, Gemini, Claude, or shell)
+# Option C: Universal Terminal 2-Pane Left-Panel UI (works on SSH servers, Codex, Gemini, Claude, or shell)
 ./bin/society panel
 ```
+
+- **Ready-to-Go Skills (`workspaces/<agent>/.claude/skills/` & `.agents/skills/`):** Each agent receives built-in workflow skills (`daily-plan`, `eod-wrap`, `story-writing`, `draft-comms`, `career-prep`, `budget-runway`, `study-map`, `creator-pipeline`, `cli-sync`) AND inherits your existing compatible skills from `~/.claude/skills/`, `~/.agents/skills/`, `~/.gemini/config/skills/`, and sibling workspaces (strictly keeping work-only skills locked inside `atlas`). Pass `--no-inherit-skills` to use built-in skills only.
 
 ## Auto-Discovery + Option-Picker Interview
 
@@ -76,7 +81,7 @@ export AGENT_SOCIETY_HOME="$HOME/.agent-society"
 | :--- | :--- |
 | `./bin/society discover` | Analyze existing Claude, Antigravity, Codex, and Git context read-only |
 | `./setup.sh` | Interactive option wizard (`--quick`, `--force`, `--server`, `--enable-agent-view`) |
-| `./bin/society view` | Boot background agents once and open Claude Agent View (`--boot-only`, `--respawn`) |
+| `./bin/society view` | Boot background agents once and open Claude Agent View (`--split` for tmux side-by-side, `--boot-only`, `--respawn`) |
 | `./bin/society panel` | Open 2-pane terminal left-panel switcher (`--snapshot` for text preview) |
 | `./bin/society run --agent <name> --cli <auto\|claude\|codex\|agy>` | Open one agent directly |
 | `./bin/society init` | Scriptable onboarding (`--non-interactive`, `--force`) |

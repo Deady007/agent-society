@@ -285,6 +285,8 @@ def hydrate_society(
     enable_claude_agent_view: bool = False,
     claude_user_home: Path | None = None,
     force: bool = False,
+    inherit_skills: bool = True,
+    user_home: Path | None = None,
 ) -> dict[str, Any]:
     """Apply onboarding/handover context to config, workspaces, adapters, and FTS5 index."""
     existing_cfg = load_society_config(paths)
@@ -397,7 +399,11 @@ def hydrate_society(
             encoding="utf-8",
         )
 
-    adapter_summary = sync_adapters(paths) if sync_adapters_flag else []
+    adapter_summary = (
+        sync_adapters(paths, inherit_skills=inherit_skills, user_home=user_home or claude_user_home)
+        if sync_adapters_flag
+        else []
+    )
 
     con = connect_db(paths.db_path)
     try:

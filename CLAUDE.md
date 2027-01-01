@@ -46,8 +46,9 @@ When `config/society.json` is missing or `"onboarded": false` (or when the user 
    Note: Rerunning `init` or `setup` protects existing task lists (`workspaces/*/ops/NOW.md`) unless `--force` is passed.
 
 Then tell the user:
-- Run **`./bin/society view`** (or `claude agents --cwd .`) to open the **Left Panel**!
+- Run **`./bin/society view`** (press **`Space`** on an agent for side peek/reply, **`Enter`** for full chat) OR **`./bin/society view --split`** (if `tmux` is installed) for a permanent side-by-side left sidebar + active right chat!
 - Or run **`./bin/society panel`** for the terminal 2-pane left-panel switcher on any shell/Codex/SSH host.
+- Every agent workspace automatically inherits built-in role skills + your safe non-secret skills from `~/.claude`, `~/.gemini`, `~/.agents`, and sibling `~/atlas` (strictly keeping work skills inside `atlas` only).
 
 ## Strict Isolation Rule
 

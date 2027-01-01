@@ -7,6 +7,7 @@ import datetime as dt
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -97,27 +98,37 @@ def launch_claude_agent_view(
     boot: bool = True,
     boot_only: bool = False,
     respawn: bool = False,
+    split: bool = False,
+    focus: str = "atlas",
     all_projects: bool = False,
     enable_default: bool = False,
     dry_run: bool = False,
     user_home: Path | None = None,
 ) -> dict[str, Any]:
-    """Boot background Claude agent sessions once and open `claude agents` left-panel Agent View."""
+    """Boot background Claude agent sessions once and open `claude agents` (or tmux side-by-side layout)."""
     cfg = load_society_config(paths)
     if not paths.society_config.is_file() or not bool(cfg.get("onboarded", False)):
         raise RuntimeError("Agent Society is not set up yet. Run `./setup.sh` or `./bin/society init` first.")
 
     active = enabled_agents(cfg)
     selected = [a for a in (agents or list(active.keys())) if a in active]
+    focus_agent = focus if focus in active else (selected[0] if selected else "atlas")
 
     if not paths.workspaces_dir.is_dir():
-        sync_adapters(paths)
+        sync_adapters(paths, user_home=user_home)
 
     claude_settings_path = None
     if enable_default:
         claude_settings_path = str(configure_claude_agent_view(user_home=user_home, enabled=True))
 
     claude_bin = shutil.which("claude")
+    tmux_bin = shutil.which("tmux")
+    if split and not dry_run and not tmux_bin:
+        raise RuntimeError(
+            "Side-by-side split view requires `tmux` (e.g. `sudo apt install tmux`). "
+            "Without tmux, run `./bin/society view` and press Space on an agent to open Claude's peek side panel."
+        )
+
     state = _load_boot_state(paths)
     already_booted = set(state.get("booted", {}).keys()) | _running_claude_bg_names()
 
@@ -139,13 +150,29 @@ def launch_claude_agent_view(
             )
 
     view_cmd = ["claude", "agents"] if all_projects else ["claude", "agents", "--cwd", str(paths.root)]
+    session_name = f"agent-society-{abs(hash(str(paths.root))) % 10000}"
+    focus_ws = paths.workspace_for(focus_agent)
+    split_cmds: list[list[str]] = []
+    if split:
+        left_cmd = f"cd {shlex.quote(str(paths.root))} && {' '.join(shlex.quote(x) for x in view_cmd)}"
+        right_cmd = f"cd {shlex.quote(str(focus_ws))} && env -u CLAUDECODE claude"
+        split_cmds = [
+            ["tmux", "new-session", "-d", "-s", session_name, "-x", "180", "-y", "50", left_cmd],
+            ["tmux", "split-window", "-h", "-t", session_name, "-p", "62", right_cmd],
+            ["tmux", "select-pane", "-t", f"{session_name}:0.0"],
+            ["tmux", "attach-session", "-t", session_name],
+        ]
+
     plan: dict[str, Any] = {
         "claude_installed": bool(claude_bin),
+        "tmux_installed": bool(tmux_bin),
+        "split": split,
+        "focus_agent": focus_agent,
         "selected_agents": selected,
         "boot_only": boot_only,
         "boot_commands": boot_cmds,
         "skipped_already_booted": skipped_already_booted,
-        "view_command": None if boot_only else view_cmd,
+        "view_command": None if boot_only else (split_cmds if split else view_cmd),
         "claude_agent_view_settings": claude_settings_path,
     }
     if dry_run or not claude_bin:
@@ -182,6 +209,19 @@ def launch_claude_agent_view(
     if boot_only:
         return plan
 
+    if split:
+        subprocess.run(["tmux", "kill-session", "-t", session_name], env=clean_env, capture_output=True, check=False)
+        for cmd in split_cmds[:-1]:
+            subprocess.run(cmd, env=clean_env, check=True)
+        proc = subprocess.run(split_cmds[-1], env=clean_env)
+        plan["exit_code"] = proc.returncode
+        return plan
+
+    print(
+        "Tip: Press Space on an agent row for the side peek/reply panel, Enter to open full chat, "
+        "Left-Arrow on empty line to return, or Ctrl+X to remove an entry.\n"
+        "For permanent side-by-side panes with live chat, run `./bin/society view --split`."
+    )
     proc = subprocess.run(view_cmd, cwd=str(paths.root), env=clean_env)
     plan["exit_code"] = proc.returncode
     return plan

@@ -15,6 +15,9 @@ from core.secret_guard import redact
 MAX_SCAN_FILES = 40
 MAX_FILE_BYTES = 65_536
 SKIP_NAME_RE = re.compile(r"(?i)(secret|token|credential|oauth|auth|\.env|settings\.local)")
+WORK_ONLY_SKILL_RE = re.compile(
+    r"(?i)\b(work_memory|work[-_ ]only|scope\s*:\s*work|jira|confluence|erp|lims|qms|hrms|ticket[-_ ]tracker|stakeholder)\b"
+)
 
 
 def _detect_timezone() -> str:
@@ -298,18 +301,29 @@ def discover_cli_context(
         gaps.append("display_name")
     if not styles:
         gaps.append("communication_style")
-    if not roles and not work_items:
+    if not work_items and not roles:
         gaps.append("work_summary")
     if not goal_items:
         gaps.append("personal_goals")
     if not conf_items:
         gaps.append("confidentiality_rules")
 
+    skill_sources = discover_skill_sources(user_home=home, cwd=cwd)
+    skill_count = len(skill_sources["work"]) + len(skill_sources["shared"]) + sum(
+        len(v) for v in skill_sources["by_agent"].values()
+    )
+
     return {
         "detected_clis": detected_clis,
         "scanned_files_count": len(sources),
         "sources": sources[:12],
         "existing_agents": existing_agents,
+        "discovered_skills_count": skill_count,
+        "discovered_skills": {
+            "work": [s["name"] for s in skill_sources["work"]],
+            "shared": [s["name"] for s in skill_sources["shared"]],
+            "by_agent": {k: [s["name"] for s in v] for k, v in skill_sources["by_agent"].items() if v},
+        },
         "claude_settings_meta": claude_meta,
         "suggested": {
             "display_name": suggested_name,
@@ -323,6 +337,68 @@ def discover_cli_context(
         },
         "gaps": gaps,
     }
+
+
+def discover_skill_sources(
+    user_home: Path | None = None,
+    cwd: Path | None = None,
+) -> dict[str, Any]:
+    """Locate reusable skills across ~/.claude, ~/.agents, ~/.gemini, and sibling workspaces."""
+    home = (user_home or Path.home()).expanduser().resolve()
+    work_skills: list[dict[str, str]] = []
+    shared_skills: list[dict[str, str]] = []
+    by_agent: dict[str, list[dict[str, str]]] = {
+        a: [] for a in ("atlas", "scout", "penny", "nirvana", "studio", "bridge")
+    }
+    seen_targets: set[tuple[str, str]] = set()
+
+    def register(bucket_key: str, skill_dir: Path, target_list: list[dict[str, str]]) -> None:
+        skill_md = skill_dir / "SKILL.md"
+        if not skill_md.is_file() or SKIP_NAME_RE.search(skill_dir.name):
+            return
+        dedupe = (bucket_key, skill_dir.name)
+        if dedupe in seen_targets:
+            return
+        seen_targets.add(dedupe)
+        target_list.append({"name": skill_dir.name, "path": str(skill_dir)})
+
+    def scan_global_root(root: Path) -> None:
+        if not root.is_dir():
+            return
+        for d in sorted(root.iterdir()):
+            if not d.is_dir() or not (d / "SKILL.md").is_file():
+                continue
+            text = _read_safe_text(d / "SKILL.md") or ""
+            if WORK_ONLY_SKILL_RE.search(text):
+                register("work", d, work_skills)
+            else:
+                register("shared", d, shared_skills)
+
+    # Global skills roots (Claude, Antigravity, universal .agents)
+    for g_root in (
+        home / ".claude" / "skills",
+        home / ".agents" / "skills",
+        home / ".gemini" / "config" / "skills",
+        home / ".codex" / "skills",
+    ):
+        scan_global_root(g_root)
+
+    # Sibling agent workspaces in home dir (e.g. ~/atlas/.agents/skills/*)
+    for sib in ("atlas", "scout", "penny", "nirvana", "studio", "bridge"):
+        sib_dir = home / sib
+        if not sib_dir.is_dir():
+            continue
+        if cwd and sib_dir.resolve() == cwd.resolve():
+            continue
+        for sub in (".agents/skills", ".claude/skills"):
+            skill_root = sib_dir / sub
+            if not skill_root.is_dir():
+                continue
+            for d in sorted(skill_root.iterdir()):
+                if d.is_dir():
+                    register(f"agent:{sib}", d, by_agent[sib])
+
+    return {"work": work_skills, "shared": shared_skills, "by_agent": by_agent}
 
 
 def format_discovery_summary(report: dict[str, Any]) -> str:
@@ -342,6 +418,8 @@ def format_discovery_summary(report: dict[str, Any]) -> str:
         lines.append(f"- Found Privacy Rules: {'; '.join(s['confidentiality_rules'])}")
     if report["existing_agents"]:
         lines.append(f"- Existing Agent Definitions: {', '.join(report['existing_agents'])}")
+    if report.get("discovered_skills_count"):
+        lines.append(f"- Inheritable External Skills Found: {report['discovered_skills_count']}")
     if report["gaps"]:
         lines.append(f"- Missing Context to Confirm: {', '.join(report['gaps'])}")
     else:

@@ -109,7 +109,13 @@ def _cmd_init(args: argparse.Namespace) -> int:
         if args.server:
             payload["environment"]["mode"] = "server"
 
-    res = hydrate_society(paths, payload, enable_claude_agent_view=enable_av, force=eff_force)
+    res = hydrate_society(
+        paths,
+        payload,
+        enable_claude_agent_view=enable_av,
+        force=eff_force,
+        inherit_skills=not getattr(args, "no_inherit_skills", False),
+    )
     print(json.dumps(res, indent=2))
     return 0
 
@@ -132,13 +138,20 @@ def _cmd_setup(args: argparse.Namespace) -> int:
         if args.server:
             payload["environment"]["mode"] = "server"
 
-    res = hydrate_society(paths, payload, enable_claude_agent_view=enable_av, force=eff_force)
+    res = hydrate_society(
+        paths,
+        payload,
+        enable_claude_agent_view=enable_av,
+        force=eff_force,
+        inherit_skills=not getattr(args, "no_inherit_skills", False),
+    )
     print("\nSetup complete!")
     print(json.dumps(res, indent=2))
     if not args.quick:
         print("\nNext steps:")
-        print("  - Claude Agent View (left panel): ./bin/society view")
-        print("  - Universal terminal left panel:  ./bin/society panel")
+        print("  - Claude Agent View (press Space for side peek): ./bin/society view")
+        print("  - Permanent side-by-side split view (tmux):    ./bin/society view --split")
+        print("  - Universal terminal left panel:                 ./bin/society panel")
     return 0
 
 
@@ -152,7 +165,13 @@ def _cmd_onboard(args: argparse.Namespace) -> int:
     if not ok:
         return 0
     payload, enable_av = interactive_interview()
-    res = hydrate_society(paths, payload, enable_claude_agent_view=enable_av, force=eff_force)
+    res = hydrate_society(
+        paths,
+        payload,
+        enable_claude_agent_view=enable_av,
+        force=eff_force,
+        inherit_skills=not getattr(args, "no_inherit_skills", False),
+    )
     print(json.dumps(res, indent=2))
     return 0
 
@@ -171,7 +190,13 @@ def _cmd_import_handover(args: argparse.Namespace) -> int:
         return 0
     raw = sys.stdin.read() if args.file == "-" else Path(args.file).expanduser().read_text(encoding="utf-8")
     parsed, secret_hits = parse_handover_bundle(raw, allow_redaction=args.allow_redaction)
-    res = hydrate_society(paths, parsed, enable_claude_agent_view=args.enable_agent_view, force=eff_force)
+    res = hydrate_society(
+        paths,
+        parsed,
+        enable_claude_agent_view=args.enable_agent_view,
+        force=eff_force,
+        inherit_skills=not getattr(args, "no_inherit_skills", False),
+    )
     res["redacted_secret_types"] = secret_hits
     print(json.dumps(res, indent=2))
     return 0
@@ -179,7 +204,7 @@ def _cmd_import_handover(args: argparse.Namespace) -> int:
 
 def _cmd_adapters(args: argparse.Namespace) -> int:
     paths = resolve_paths(args.root)
-    summary = sync_adapters(paths)
+    summary = sync_adapters(paths, inherit_skills=not getattr(args, "no_inherit_skills", False))
     out: dict[str, Any] = {"root": str(paths.root), "synced": summary}
     if args.enable_agent_view:
         out["claude_agent_view_settings"] = str(configure_claude_agent_view(enabled=True))
@@ -198,6 +223,8 @@ def _cmd_view(args: argparse.Namespace) -> int:
         boot=not args.no_boot,
         boot_only=args.boot_only,
         respawn=args.respawn,
+        split=args.split,
+        focus=args.focus,
         all_projects=args.all_projects,
         enable_default=args.enable_default,
         dry_run=args.dry_run,
@@ -304,6 +331,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     cfg = load_society_config(paths)
     issues: list[str] = []
     checked_files = 0
+    skills_per_agent: dict[str, list[str]] = {}
 
     for agent, meta in (cfg.get("agents") or {}).items():
         if not isinstance(meta, dict) or not meta.get("enabled", True):
@@ -322,6 +350,13 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                         issues.append(f"Missing worktree.bgIsolation='none' in {target}")
             elif target.suffix == ".toml":
                 tomllib.loads(target.read_text(encoding="utf-8"))
+        c_skills_dir = ws / ".claude" / "skills"
+        found_skills = (
+            sorted(d.name for d in c_skills_dir.iterdir() if d.is_dir() and (d / "SKILL.md").is_file())
+            if c_skills_dir.is_dir()
+            else []
+        )
+        skills_per_agent[agent] = found_skills
 
     secret_findings = scan_tree_for_secrets(paths.workspaces_dir) if paths.workspaces_dir.exists() else []
     report = {
@@ -329,6 +364,7 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "onboarded": bool(cfg.get("onboarded", False)),
         "root": str(paths.root),
         "checked_adapter_files": checked_files,
+        "skills_per_agent": skills_per_agent,
         "detected_clis": [c for c in ("agy", "claude", "codex", "gemini") if shutil.which(c)],
         "issues": issues,
         "secret_findings_in_workspaces": secret_findings,
@@ -372,6 +408,7 @@ def _add_profile_flags(ap: argparse.ArgumentParser) -> None:
         help="Set defaultToAgentsView=true globally in ~/.claude/settings.json",
     )
     ap.add_argument("--force", action="store_true", help="Overwrite existing config/workspaces if already set up")
+    ap.add_argument("--no-inherit-skills", action="store_true", help="Skip inheriting external skills from $HOME")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -390,6 +427,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_onb = sub.add_parser("onboard", help="Run onboarding interview or print the interview prompt")
     p_onb.add_argument("--show-prompt", action="store_true")
     p_onb.add_argument("--force", action="store_true", help="Overwrite existing setup")
+    p_onb.add_argument("--no-inherit-skills", action="store_true")
 
     sub.add_parser("handover-prompt", help="Print the copy-paste CLI-to-server handover prompt")
 
@@ -398,16 +436,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_imp.add_argument("--allow-redaction", action="store_true", help="Automatically redact secret tokens on import")
     p_imp.add_argument("--enable-agent-view", action="store_true")
     p_imp.add_argument("--force", action="store_true", help="Overwrite existing setup")
+    p_imp.add_argument("--no-inherit-skills", action="store_true")
 
     p_adp = sub.add_parser("adapters", help="Regenerate Claude, Codex, and Antigravity adapters")
     p_adp.add_argument("--enable-agent-view", action="store_true")
     p_adp.add_argument("--disable-agent-view", action="store_true")
+    p_adp.add_argument("--no-inherit-skills", action="store_true")
 
     p_view = sub.add_parser("view", aliases=["agent-view"], help="Boot agents once and open Claude Code Agent View")
     p_view.add_argument("--agents", help="Comma-separated agent list (default: all enabled)")
     p_view.add_argument("--no-boot", action="store_true", help="Open claude agents without spawning background sessions")
     p_view.add_argument("--boot-only", action="store_true", help="Boot background agents and exit without opening TUI")
     p_view.add_argument("--respawn", action="store_true", help="Force re-spawning agents even if already booted")
+    p_view.add_argument("--split", action="store_true", help="Open persistent tmux split view: Agent View on left + live chat on right")
+    p_view.add_argument("--focus", default="atlas", help="Right-pane agent when using --split (default: atlas)")
     p_view.add_argument("--all-projects", action="store_true", help="Show all Claude background projects, not only --cwd")
     p_view.add_argument(
         "--enable-default",

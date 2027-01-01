@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import json
+import re
 import shlex
 import shutil
 import tomllib
 from pathlib import Path
 from typing import Any
 
+from core.discovery import discover_skill_sources
 from core.memory_engine import enabled_agents
 from core.paths import SocietyPaths, load_mcp_registry, load_society_config
+from core.secret_guard import redact
 
 REQUIRED_GITIGNORE = (
     ".env",
@@ -252,8 +255,78 @@ def configure_claude_agent_view(user_home: Path | None = None, enabled: bool = T
     return settings_path
 
 
-def sync_adapters(paths: SocietyPaths) -> list[dict[str, Any]]:
-    """Generate and validate adapters across root (when non-package root) and all enabled workspaces."""
+SKILL_SKIP_DIRS = {".git", "__pycache__", ".pytest_cache", "node_modules"}
+SKILL_SKIP_FILE_RE = re.compile(r"(?i)(secret|token|credential|oauth|\.env|mcp_config)")
+TEXT_SKILL_EXTS = {".md", ".txt", ".sh", ".json", ".toml", ".yaml", ".yml"}
+
+
+def _copy_skill_dir_safe(src_dir: Path, dst_dir: Path) -> None:
+    """Copy a skill folder cleanly while skipping caches/secrets and scrubbing tokens in text files."""
+    if not (src_dir / "SKILL.md").is_file():
+        return
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    for src_file in sorted(src_dir.rglob("*")):
+        if not src_file.is_file():
+            continue
+        rel = src_file.relative_to(src_dir)
+        if any(part in SKILL_SKIP_DIRS for part in rel.parts):
+            continue
+        if SKILL_SKIP_FILE_RE.search(src_file.name):
+            continue
+        target = dst_dir / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        if src_file.suffix.lower() in TEXT_SKILL_EXTS:
+            text = src_file.read_text(encoding="utf-8", errors="ignore")
+            target.write_text(redact(text), encoding="utf-8")
+        else:
+            shutil.copy2(src_file, target)
+
+
+def _sync_workspace_skills(
+    paths: SocietyPaths,
+    ws: Path,
+    agent: str,
+    scope: str,
+    external_skills: dict[str, Any] | None,
+) -> list[str]:
+    """Install built-in and inherited external skills into both .claude/skills and .agents/skills."""
+    skill_sources: list[Path] = []
+    builtin_agent_dir = paths.package_root / "skills" / agent
+    if builtin_agent_dir.is_dir():
+        for d in sorted(builtin_agent_dir.iterdir()):
+            if d.is_dir() and (d / "SKILL.md").is_file():
+                skill_sources.append(d)
+
+    if external_skills is not None:
+        ext_list: list[dict[str, str]] = []
+        ext_list.extend(external_skills.get("shared") or [])
+        ext_list.extend((external_skills.get("by_agent") or {}).get(agent) or [])
+        if scope == "work":
+            ext_list.extend(external_skills.get("work") or [])
+        for item in ext_list:
+            p = Path(item["path"])
+            if p.is_dir() and (p / "SKILL.md").is_file():
+                skill_sources.append(p)
+
+    installed: dict[str, Path] = {}
+    for src_d in skill_sources:
+        installed[src_d.name] = src_d
+
+    for target_root in (ws / ".claude" / "skills", ws / ".agents" / "skills"):
+        target_root.mkdir(parents=True, exist_ok=True)
+        for skill_name, src_dir in installed.items():
+            if (src_dir.resolve() != (target_root / skill_name).resolve()):
+                _copy_skill_dir_safe(src_dir, target_root / skill_name)
+
+    return sorted(installed.keys())
+
+
+def sync_adapters(
+    paths: SocietyPaths,
+    inherit_skills: bool = True,
+    user_home: Path | None = None,
+) -> list[dict[str, Any]]:
+    """Generate and validate adapters and skills across root and all enabled workspaces."""
     cfg = load_society_config(paths)
     registry = load_mcp_registry(paths)
     personal_servers = {
@@ -281,6 +354,12 @@ def sync_adapters(paths: SocietyPaths) -> list[dict[str, Any]]:
             dst_skills = paths.root / rel_skill_dir
             if src_skills.is_dir():
                 shutil.copytree(src_skills, dst_skills, dirs_exist_ok=True)
+
+    external_skills = (
+        discover_skill_sources(user_home=user_home, cwd=paths.root)
+        if inherit_skills
+        else None
+    )
 
     results: list[dict[str, Any]] = []
     for agent, meta in enabled_agents(cfg).items():
@@ -319,11 +398,14 @@ def sync_adapters(paths: SocietyPaths) -> list[dict[str, Any]]:
                 encoding="utf-8",
             )
 
+        skills_installed = _sync_workspace_skills(paths, ws, agent, scope, external_skills)
+
         results.append(
             {
                 "agent": agent,
                 "scope": scope,
                 "mcp_servers": sorted(servers.keys()),
+                "skills": skills_installed,
                 "gitignore_updated": gi_changed,
             }
         )
