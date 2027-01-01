@@ -1,0 +1,229 @@
+"""Left-panel launcher for Claude Agent View and universal terminal curses panel."""
+
+from __future__ import annotations
+
+import curses
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from core.cli_adapters import configure_claude_agent_view, sync_adapters
+from core.memory_engine import enabled_agents
+from core.paths import SocietyPaths, load_society_config
+
+DEFAULT_BOOT_PROMPTS: dict[str, str] = {
+    "atlas": "Read GUIDE.md and ops/NOW.md. Summarize active work focus in 2 short bullets and wait for instructions.",
+    "scout": "Read GUIDE.md and ops/NOW.md. Ask for resume or target role details in 2 short bullets and wait.",
+    "penny": "Read GUIDE.md and ops/NOW.md. Ask what budget or runway numbers to review first in 2 short bullets.",
+    "nirvana": "Read GUIDE.md and ops/NOW.md. Ask what topic or reading note to study next in 2 short bullets.",
+    "studio": "Read GUIDE.md and ops/NOW.md. Ask what post, script, or daily learning log to draft in 2 short bullets.",
+    "bridge": "Read GUIDE.md and ops/NOW.md. Confirm CLI adapters and memory sync status in 2 short bullets and wait.",
+}
+
+
+def detected_clis() -> list[str]:
+    return [c for c in ("claude", "codex", "agy", "gemini") if shutil.which(c)]
+
+
+def launch_claude_agent_view(
+    paths: SocietyPaths,
+    agents: list[str] | None = None,
+    boot: bool = True,
+    all_projects: bool = False,
+    enable_default: bool = False,
+    dry_run: bool = False,
+    user_home: Path | None = None,
+) -> dict[str, Any]:
+    """Boot background Claude agent sessions and open `claude agents` left-panel Agent View."""
+    cfg = load_society_config(paths)
+    active = enabled_agents(cfg)
+    selected = [a for a in (agents or list(active.keys())) if a in active]
+
+    if not paths.workspaces_dir.is_dir():
+        sync_adapters(paths)
+
+    claude_settings_path = None
+    if enable_default:
+        claude_settings_path = str(configure_claude_agent_view(user_home=user_home, enabled=True))
+
+    claude_bin = shutil.which("claude")
+    boot_cmds: list[dict[str, Any]] = []
+    if boot:
+        for agent in selected:
+            ws = paths.workspace_for(agent)
+            prompt = DEFAULT_BOOT_PROMPTS.get(agent, "Read ops/NOW.md and reply in 2 short bullets when ready.")
+            boot_cmds.append(
+                {
+                    "agent": agent,
+                    "cwd": str(ws),
+                    "cmd": ["claude", "--bg", "--name", agent, prompt],
+                }
+            )
+
+    view_cmd = ["claude", "agents"] if all_projects else ["claude", "agents", "--cwd", str(paths.root)]
+    plan = {
+        "claude_installed": bool(claude_bin),
+        "selected_agents": selected,
+        "boot_commands": boot_cmds,
+        "view_command": view_cmd,
+        "claude_agent_view_settings": claude_settings_path,
+    }
+    if dry_run or not claude_bin:
+        return plan
+
+    for item in boot_cmds:
+        subprocess.run(item["cmd"], cwd=item["cwd"], check=False)
+
+    proc = subprocess.run(view_cmd, cwd=str(paths.root))
+    plan["exit_code"] = proc.returncode
+    return plan
+
+
+def _read_preview(paths: SocietyPaths, agent: str) -> str:
+    ws = paths.workspace_for(agent)
+    now_p = ws / "ops" / "NOW.md"
+    guide_p = ws / "GUIDE.md"
+    parts: list[str] = [f"Workspace: {ws}"]
+    if now_p.is_file():
+        parts.append("")
+        parts.append(now_p.read_text(encoding="utf-8", errors="ignore").strip())
+    elif guide_p.is_file():
+        parts.append("")
+        parts.append(guide_p.read_text(encoding="utf-8", errors="ignore").strip()[:800])
+    else:
+        parts.append("\n(Not initialized yet — run `./setup.sh` first)")
+    return "\n".join(parts)
+
+
+def render_panel_snapshot(paths: SocietyPaths) -> str:
+    """Return a plain-text preview of the left-panel agent roster and active CLI availability."""
+    cfg = load_society_config(paths)
+    active = enabled_agents(cfg)
+    clis = detected_clis()
+    lines = [
+        f"Agent Society Panel — Root: {paths.root}",
+        f"Onboarded: {bool(cfg.get('onboarded', False))} | Detected CLIs: {', '.join(clis) or 'none'}",
+        "",
+        "Agents:",
+    ]
+    for agent, meta in active.items():
+        scope = str(meta.get("scope") or "personal").upper()
+        ws = paths.workspace_for(agent)
+        status = "ready" if (ws / "ops" / "NOW.md").is_file() else "uninitialized"
+        lines.append(f"  - {agent:<8} [{scope:<8}] {status:<13} {meta.get('role_summary', '')}")
+    return "\n".join(lines)
+
+
+def _launch_selected_cli(paths: SocietyPaths, agent: str, cli_choice: str) -> None:
+    ws = paths.workspace_for(agent)
+    cmd_map = {
+        "claude": ["claude"],
+        "codex": ["codex"],
+        "agy": ["agy", str(ws)],
+        "gemini": ["gemini"],
+    }
+    if cli_choice == "sh" or cli_choice not in cmd_map or not shutil.which(cli_choice):
+        shell = shutil.which("bash") or shutil.which("sh") or "/bin/sh"
+        subprocess.run([shell], cwd=str(ws))
+        return
+    subprocess.run(cmd_map[cli_choice], cwd=str(ws))
+
+
+def run_terminal_panel(paths: SocietyPaths, default_cli: str = "auto") -> int:
+    """Open an interactive 2-pane curses left-panel switcher for all terminals and SSH servers."""
+    cfg = load_society_config(paths)
+    agents = list(enabled_agents(cfg).items())
+    if not agents:
+        print("No enabled agents configured. Run `./setup.sh` first.")
+        return 1
+
+    avail = detected_clis()
+    cli_cycle = (avail + ["sh"]) if default_cli == "auto" else [default_cli, *[c for c in avail if c != default_cli], "sh"]
+    cli_idx = 0
+    selected_idx = 0
+    status_msg = "Enter: open agent | c: switch CLI | b: claude --bg | v: claude agents | q: quit"
+
+    while True:
+        action: dict[str, Any] = {"type": "quit"}
+
+        def _tui(stdscr: Any) -> None:
+            nonlocal selected_idx, cli_idx, status_msg
+            curses.curs_set(0)
+            stdscr.keypad(True)
+            while True:
+                stdscr.erase()
+                max_y, max_x = stdscr.getmaxyx()
+                left_w = min(32, max(24, max_x // 3))
+                right_x = left_w + 1
+
+                header = f" AGENT SOCIETY PANEL  |  CLI: {cli_cycle[cli_idx]}  |  {paths.root} "
+                stdscr.addnstr(0, 0, header.ljust(max_x - 1), max_x - 1, curses.A_REVERSE)
+
+                for y in range(1, max_y - 2):
+                    if right_x - 1 < max_x:
+                        stdscr.addch(y, left_w, "|")
+
+                stdscr.addnstr(1, 1, "AGENTS (Left Panel)", left_w - 2, curses.A_BOLD)
+                for idx, (ag_name, meta) in enumerate(agents):
+                    row_y = 3 + idx
+                    if row_y >= max_y - 2:
+                        break
+                    scope_tag = "W" if meta.get("scope") == "work" else "P"
+                    label = f" [{scope_tag}] {ag_name}"
+                    attr = curses.A_REVERSE if idx == selected_idx else curses.A_NORMAL
+                    stdscr.addnstr(row_y, 1, label.ljust(left_w - 2), left_w - 2, attr)
+
+                cur_agent, cur_meta = agents[selected_idx]
+                right_w = max(10, max_x - right_x - 2)
+                stdscr.addnstr(1, right_x + 1, str(cur_meta.get("title") or cur_agent), right_w, curses.A_BOLD)
+                preview_lines = _read_preview(paths, cur_agent).splitlines()
+                for offset, line in enumerate(preview_lines):
+                    row_y = 3 + offset
+                    if row_y >= max_y - 2:
+                        break
+                    stdscr.addnstr(row_y, right_x + 1, line, right_w)
+
+                stdscr.addnstr(max_y - 1, 0, f" {status_msg} ".ljust(max_x - 1), max_x - 1, curses.A_REVERSE)
+                stdscr.refresh()
+
+                ch = stdscr.getch()
+                if ch in (ord("q"), ord("Q"), 27):
+                    action["type"] = "quit"
+                    return
+                if ch in (curses.KEY_UP, ord("k")):
+                    selected_idx = (selected_idx - 1) % len(agents)
+                elif ch in (curses.KEY_DOWN, ord("j")):
+                    selected_idx = (selected_idx + 1) % len(agents)
+                elif ch == ord("c"):
+                    cli_idx = (cli_idx + 1) % len(cli_cycle)
+                elif ch in (10, 13, curses.KEY_ENTER):
+                    action["type"] = "launch"
+                    action["agent"] = cur_agent
+                    action["cli"] = cli_cycle[cli_idx]
+                    return
+                elif ch == ord("b"):
+                    action["type"] = "bg"
+                    action["agent"] = cur_agent
+                    return
+                elif ch == ord("v"):
+                    action["type"] = "view"
+                    return
+
+        curses.wrapper(_tui)
+        act_type = action["type"]
+        if act_type == "quit":
+            return 0
+        if act_type == "launch":
+            _launch_selected_cli(paths, action["agent"], action["cli"])
+        elif act_type == "bg":
+            if shutil.which("claude"):
+                ag = action["agent"]
+                ws = paths.workspace_for(ag)
+                prompt = DEFAULT_BOOT_PROMPTS.get(ag, "Read ops/NOW.md and reply briefly when ready.")
+                subprocess.run(["claude", "--bg", "--name", ag, prompt], cwd=str(ws), check=False)
+                status_msg = f"Started {ag} in Claude background mode (press 'v' for Agent View)."
+            else:
+                status_msg = "claude CLI not found on PATH."
+        elif act_type == "view":
+            launch_claude_agent_view(paths, boot=False)

@@ -66,7 +66,12 @@ def enabled_agents(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {name: meta for name, meta in raw.items() if isinstance(meta, dict) and meta.get("enabled", True)}
 
 
-def detect_active_agent(paths: SocietyPaths, cfg: dict[str, Any], workspace_paths: list[str] | None, cwd: str | None) -> str | None:
+def detect_active_agent(
+    paths: SocietyPaths,
+    cfg: dict[str, Any],
+    workspace_paths: list[str] | None,
+    cwd: str | None,
+) -> str | None:
     """Resolve most specific active agent workspace from workspacePaths or cwd."""
     candidates = [Path(p).resolve() for p in (workspace_paths or []) if p]
     if cwd:
@@ -281,27 +286,61 @@ def _onboarding_message(paths: SocietyPaths) -> str:
     return (
         "[Onboarding Required — No User Context Configured Yet]\n"
         f"Society config `{paths.society_config}` is missing or not yet onboarded.\n"
-        "Ask the user these 5 short questions BEFORE diving into tasks, or guide them to run "
-        "`python3 bin/society.py onboard` / `python3 bin/society.py import-handover <bundle.md>`:\n"
-        "1. What name, timezone, and reply style should we use?\n"
-        "2. What is your main work focus vs your personal goals (career, finance, learning, creator)?\n"
-        "3. Which of the 6 agents (atlas, scout, penny, nirvana, studio, bridge) do you want enabled?\n"
-        "4. Which CLIs do you use (Antigravity, Claude Code, Codex CLI, or a shared server shell)?\n"
-        "5. Which employer, client, or private names must NEVER appear in public repos or resumes?\n"
+        "Ask the user these 4 short numbered questions in plain text, then save directly with "
+        "`./bin/society init --non-interactive ...` (or tell them to run `./setup.sh`):\n"
+        "1. Name, reply style (default: short bullets), and timezone.\n"
+        "2. Work role & top 1-2 current work tasks (optional).\n"
+        "3. Personal goals across career (`scout`), finance (`penny`), learning (`nirvana`), or content (`studio`) (optional).\n"
+        "4. Private employer/client names to keep out of public repos + whether to enable Claude Agent View left-panel (`--enable-agent-view`).\n"
         f"Full interview template: `{paths.prompts_dir / 'ONBOARDING_INTERVIEW.md'}`\n"
         f"Migrating from another CLI? Share `{paths.prompts_dir / 'CLI_HANDOVER_PROMPT.md'}`."
     )
 
 
-def handle_hook(paths: SocietyPaths, event: str, payload: dict[str, Any]) -> dict[str, Any]:
-    """Handle SessionStart, PreInvocation, and PostToolUse lifecycle events."""
+def resolve_hook_client(client: str, payload: dict[str, Any]) -> str:
+    """Detect whether hook caller expects Claude Code schema or Antigravity schema."""
+    if client in {"claude", "antigravity"}:
+        return client
+    if any(k in payload for k in ("hook_event_name", "session_id", "transcript_path", "tool_input", "prompt", "user_prompt")):
+        return "claude"
+    return "antigravity"
+
+
+def format_hook_context(client: str, event: str, text: str) -> dict[str, Any]:
+    """Wrap injected memory context using the target CLI's hook output contract."""
+    if not text.strip():
+        return {}
+    if client == "claude":
+        claude_event = "UserPromptSubmit" if event == "PreInvocation" else event
+        return {
+            "hookSpecificOutput": {
+                "hookEventName": claude_event,
+                "additionalContext": text,
+            }
+        }
+    out: dict[str, Any] = {"injectSteps": [{"systemMessage": {"systemMessage": text}}]}
+    if event == "PreInvocation":
+        out["terminationBehavior"] = ""
+    return out
+
+
+def handle_hook(
+    paths: SocietyPaths,
+    event: str,
+    payload: dict[str, Any],
+    client: str = "auto",
+) -> dict[str, Any]:
+    """Handle SessionStart, PreInvocation/UserPromptSubmit, and PostToolUse lifecycle events."""
     cfg = load_society_config(paths)
     agent = detect_active_agent(paths, cfg, payload.get("workspacePaths"), payload.get("cwd"))
     scopes = allowed_scopes_for_agent(cfg, agent)
+    target_client = resolve_hook_client(client, payload)
 
     if event == "PostToolUse":
-        tool_input = payload.get("toolInput") if isinstance(payload.get("toolInput"), dict) else {}
-        path_str = tool_input.get("Path") or tool_input.get("path") or tool_input.get("file_path")
+        tool_input = payload.get("tool_input") or payload.get("toolInput")
+        path_str = None
+        if isinstance(tool_input, dict):
+            path_str = tool_input.get("file_path") or tool_input.get("Path") or tool_input.get("path")
         if path_str and Path(str(path_str)).suffix.lower() == ".md":
             con = connect_db(paths.db_path)
             try:
@@ -324,16 +363,25 @@ def handle_hook(paths: SocietyPaths, event: str, payload: dict[str, Any]) -> dic
                 now_text = now_path.read_text(encoding="utf-8", errors="ignore").strip()
                 if now_text:
                     blocks.append(f"[Hot State ({agent}/ops/NOW.md)]\n{now_text[:1500]}")
+        else:
+            agents_summary = ", ".join(
+                f"{a} ({m.get('scope', 'personal')})" for a, m in enabled_agents(cfg).items()
+            )
+            if cfg.get("onboarded", False) and agents_summary:
+                blocks.append(
+                    f"[Agent Society Root]\nEnabled agents: {agents_summary}.\n"
+                    "Use `./bin/society view` for Claude Agent View left-panel, or `./bin/society panel` for interactive workspace switching."
+                )
         if not blocks:
             return {}
-        return {"injectSteps": [{"systemMessage": {"systemMessage": "\n\n".join(blocks)}}]}
+        return format_hook_context(target_client, "SessionStart", "\n\n".join(blocks))
 
     if event == "PreInvocation":
-        if int(payload.get("invocationNum") or 0) != 0:
+        if target_client == "antigravity" and int(payload.get("invocationNum") or 0) != 0:
             return {}
         if not cfg.get("onboarded", False):
             return {}
-        raw_blob = str(payload.get("lastUserInput") or payload.get("prompt") or "")
+        raw_blob = str(payload.get("prompt") or payload.get("user_prompt") or payload.get("lastUserInput") or "")
         ur_matches = re.findall(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", raw_blob, flags=re.S)
         if ur_matches:
             raw_input = " ".join(m.strip() for m in ur_matches if m.strip())
@@ -351,10 +399,11 @@ def handle_hook(paths: SocietyPaths, event: str, payload: dict[str, Any]) -> dic
             if not hits:
                 return {}
             bullets = [f"- {h['path']} ({h['heading']}): {h['snippet']}" for h in hits]
-            return {
-                "injectSteps": [{"systemMessage": {"systemMessage": "[Auto-Recalled Memory Hits]\n" + "\n".join(bullets)}}],
-                "terminationBehavior": "",
-            }
+            return format_hook_context(
+                target_client,
+                "PreInvocation",
+                "[Auto-Recalled Memory Hits]\n" + "\n".join(bullets),
+            )
         finally:
             con.close()
 

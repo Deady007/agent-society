@@ -5,17 +5,48 @@ from __future__ import annotations
 import copy
 import datetime as dt
 import json
+import os
 import re
+import subprocess
 from pathlib import Path
 from typing import Any
 
-from core.cli_adapters import sync_adapters
+from core.cli_adapters import configure_claude_agent_view, sync_adapters
 from core.memory_engine import connect_db, sync_index
 from core.paths import SocietyPaths, load_society_config, save_society_config
 from core.secret_guard import find_secret_matches, redact
 
 BEGIN_MARKER = "--- BEGIN AGENT SOCIETY HANDOVER ---"
 END_MARKER = "--- END AGENT SOCIETY HANDOVER ---"
+
+
+def detect_local_timezone() -> str:
+    """Best-effort OS timezone detection without external dependencies."""
+    if os.environ.get("TZ"):
+        return os.environ["TZ"].strip()
+    tz_file = Path("/etc/timezone")
+    if tz_file.is_file():
+        val = tz_file.read_text(encoding="utf-8", errors="ignore").strip()
+        if val:
+            return val
+    localtime = Path("/etc/localtime")
+    if localtime.is_symlink():
+        parts = localtime.resolve().parts
+        if "zoneinfo" in parts:
+            idx = parts.index("zoneinfo")
+            return "/".join(parts[idx + 1 :])
+    try:
+        proc = subprocess.run(
+            ["timedatectl", "show", "-p", "Timezone", "--value"],
+            text=True,
+            capture_output=True,
+            timeout=2,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return proc.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "UTC"
 
 
 def _strip_fences(raw: str) -> str:
@@ -42,9 +73,9 @@ def _parse_markdown_sections(text: str) -> dict[str, Any]:
         return []
 
     user_lines = first_matching("user", "profile", "identity")
-    style = "Plain spoken English, short sentences, outcome-first."
+    style = "Short plain bullets, outcome-first."
     name = "Society User"
-    tz = "UTC"
+    tz = detect_local_timezone()
     for item in user_lines:
         low = item.lower()
         if low.startswith("name:") or low.startswith("display_name:"):
@@ -100,12 +131,12 @@ def parse_handover_bundle(raw_text: str, allow_redaction: bool = False) -> tuple
         return _parse_markdown_sections(body), secret_hits
 
 
-def _render_agent_guide(agent: str, meta: dict[str, Any], cfg: dict[str, Any], handover: dict[str, Any]) -> str:
+def _render_agent_guide(agent: str, meta: dict[str, Any], cfg: dict[str, Any]) -> str:
     title = str(meta.get("title") or agent.title())
     role = str(meta.get("role_summary") or "")
     scope = str(meta.get("scope") or "personal")
     user = cfg.get("user") or {}
-    style = str(user.get("communication_style") or "Plain spoken English, short sentences.")
+    style = str(user.get("communication_style") or "Short plain bullets, outcome-first.")
     focus_items = meta.get("focus_areas") or []
     if isinstance(focus_items, str):
         focus_items = [focus_items]
@@ -181,14 +212,16 @@ def hydrate_society(
     paths: SocietyPaths,
     handover: dict[str, Any],
     sync_adapters_flag: bool = True,
+    enable_claude_agent_view: bool = False,
+    claude_user_home: Path | None = None,
 ) -> dict[str, Any]:
-    """Apply parsed onboarding/handover context to config, workspaces, adapters, and FTS5 index."""
+    """Apply onboarding/handover context to config, workspaces, adapters, and FTS5 index."""
     cfg = load_society_config(paths)
     user_in = handover.get("user") or {}
     cfg["onboarded"] = True
     cfg["user"]["display_name"] = str(user_in.get("display_name") or cfg["user"].get("display_name") or "User")
     cfg["user"]["official_name"] = str(user_in.get("official_name") or cfg["user"].get("official_name") or "")
-    cfg["user"]["timezone"] = str(user_in.get("timezone") or cfg["user"].get("timezone") or "UTC")
+    cfg["user"]["timezone"] = str(user_in.get("timezone") or detect_local_timezone())
     cfg["user"]["communication_style"] = str(
         user_in.get("communication_style") or cfg["user"].get("communication_style")
     )
@@ -260,7 +293,7 @@ def hydrate_society(
             continue
         ws = paths.workspace_for(agent)
         (ws / "ops").mkdir(parents=True, exist_ok=True)
-        guide_text = redact(_render_agent_guide(agent, meta, cfg, handover))
+        guide_text = redact(_render_agent_guide(agent, meta, cfg))
         (ws / "GUIDE.md").write_text(guide_text, encoding="utf-8")
         (ws / "GEMINI.md").write_text(guide_text, encoding="utf-8")
         (ws / "Hub.md").write_text(
@@ -274,62 +307,67 @@ def hydrate_society(
         )
 
     adapter_summary = sync_adapters(paths) if sync_adapters_flag else []
+    claude_settings_path = None
+    if enable_claude_agent_view:
+        claude_settings_path = str(configure_claude_agent_view(user_home=claude_user_home, enabled=True))
+
     con = connect_db(paths.db_path)
     try:
         index_stats = sync_index(con, paths, cfg)
     finally:
         con.close()
 
-    return {
+    out: dict[str, Any] = {
         "onboarded": True,
         "root": str(paths.root),
         "enabled_agents": [a for a, m in cfg["agents"].items() if m.get("enabled", True)],
         "adapters": adapter_summary,
         "index": index_stats,
     }
+    if claude_settings_path:
+        out["claude_agent_view_settings"] = claude_settings_path
+    return out
 
 
-def interactive_interview(defaults: dict[str, Any] | None = None) -> dict[str, Any]:
-    """Run a concise terminal interview to collect initial Agent Society context."""
+def interactive_interview(defaults: dict[str, Any] | None = None) -> tuple[dict[str, Any], bool]:
+    """Run a fast 5-question setup interview (Enter accepts smart defaults)."""
     base = copy.deepcopy(defaults or {})
+    default_user = os.environ.get("USER") or "User"
+    detected_tz = detect_local_timezone()
 
     def ask(prompt: str, default: str = "") -> str:
         suffix = f" [{default}]" if default else ""
         val = input(f"{prompt}{suffix}: ").strip()
         return val or default
 
-    display_name = ask("1. Display name (e.g. Sam or Alex)", str(base.get("display_name") or ""))
-    timezone = ask("2. Timezone (e.g. UTC, America/New_York, Asia/Kolkata)", str(base.get("timezone") or "UTC"))
-    style = ask(
-        "3. Preferred reply style",
-        "Plain spoken English, short 10-18 word sentences, outcome-first.",
-    )
-    work_summary = ask("4. Main work role & current work projects (comma separated)", "")
-    work_tasks = ask("5. Top 1-3 immediate work priorities", "")
-    personal_goals = ask("6. Personal goals for career, finance, learning, or content", "")
-    confidential = ask("7. Employer/client/private names that MUST never appear in public repos", "")
-    host_mode = ask("8. Runtime host mode (`local` or `server`)", "local")
-    clis_raw = ask("9. CLIs you use (comma separated)", "antigravity,claude,codex,server")
-    agents_raw = ask("10. Enabled agents (comma separated)", "atlas,scout,penny,nirvana,studio,bridge")
+    print("\n=== Agent Society Quick Setup (press Enter to accept defaults) ===\n")
+    display_name = ask("1. Display name", str(base.get("display_name") or default_user))
+    style = ask("2. Reply style", "Short plain bullets, outcome-first.")
+    work_summary = ask("3. Work role & top task (optional)", "")
+    personal_goals = ask("4. Personal goals (career / finance / learning / content, optional)", "")
+    confidential = ask("5. Private employer/client names to hide in public repos (optional)", "")
+    av_ans = ask("6. Open Claude Code Left-Panel Agent View by default? (y/n)", "y").lower()
+    enable_av = av_ans in {"y", "yes", "1", "true"}
 
-    return {
+    data = {
         "user": {
-            "display_name": display_name or "User",
-            "timezone": timezone,
+            "display_name": display_name or default_user,
+            "timezone": detected_tz,
             "communication_style": style,
             "confidentiality_rules": [c.strip() for c in confidential.split(",") if c.strip()]
-            or ["Never expose real employer or client names in public repos or portfolios."],
+            or ["Never expose private employer or client names in public repos or portfolios."],
         },
         "work": {
             "summary": work_summary,
-            "active_tasks": [t.strip() for t in work_tasks.split(",") if t.strip()],
+            "active_tasks": [work_summary] if work_summary else [],
         },
         "personal": {
             "goals": [g.strip() for g in personal_goals.split(",") if g.strip()],
         },
         "environment": {
-            "mode": "server" if host_mode.lower() == "server" else "local",
-            "preferred_clis": [c.strip().lower() for c in clis_raw.split(",") if c.strip()],
+            "mode": "local",
+            "preferred_clis": ["claude", "codex", "antigravity", "server"],
         },
-        "enabled_agents": [a.strip().lower() for a in agents_raw.split(",") if a.strip()],
+        "enabled_agents": ["atlas", "scout", "penny", "nirvana", "studio", "bridge"],
     }
+    return data, enable_av

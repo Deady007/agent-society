@@ -81,34 +81,49 @@ def _render_codex_toml(servers: dict[str, dict[str, Any]], scope: str) -> str:
     return rendered
 
 
-def _hook_cmd(paths: SocietyPaths, event: str) -> str:
-    return f"python3 {shlex.quote(str(paths.cli_entrypoint))} --root {shlex.quote(str(paths.root))} hook {event}"
+def _hook_cmd(paths: SocietyPaths, event: str, client: str) -> str:
+    return (
+        f"python3 {shlex.quote(str(paths.cli_entrypoint))} "
+        f"--root {shlex.quote(str(paths.root))} hook {event} --client {client}"
+    )
 
 
 def _render_claude_settings(paths: SocietyPaths) -> dict[str, Any]:
     return {
+        # Workspaces are gitignored, so background sessions / Agent View must edit in place.
+        "worktree": {"bgIsolation": "none"},
         "hooks": {
-            "SessionStart": [{"hooks": [{"type": "command", "command": _hook_cmd(paths, "SessionStart"), "timeout": 5}]}],
-            "UserPromptSubmit": [{"hooks": [{"type": "command", "command": _hook_cmd(paths, "PreInvocation"), "timeout": 5}]}],
+            "SessionStart": [
+                {"hooks": [{"type": "command", "command": _hook_cmd(paths, "SessionStart", "claude"), "timeout": 5}]}
+            ],
+            "UserPromptSubmit": [
+                {"hooks": [{"type": "command", "command": _hook_cmd(paths, "PreInvocation", "claude"), "timeout": 5}]}
+            ],
             "PostToolUse": [
                 {
                     "matcher": "Write|Edit|MultiEdit",
-                    "hooks": [{"type": "command", "command": _hook_cmd(paths, "PostToolUse"), "timeout": 5}],
+                    "hooks": [{"type": "command", "command": _hook_cmd(paths, "PostToolUse", "claude"), "timeout": 5}],
                 }
             ],
-        }
+        },
     }
 
 
 def _render_antigravity_hooks(paths: SocietyPaths) -> dict[str, Any]:
     return {
         "agent-society-memory": {
-            "SessionStart": [{"type": "command", "command": _hook_cmd(paths, "SessionStart"), "timeout": 5}],
-            "PreInvocation": [{"type": "command", "command": _hook_cmd(paths, "PreInvocation"), "timeout": 5}],
+            "SessionStart": [
+                {"type": "command", "command": _hook_cmd(paths, "SessionStart", "antigravity"), "timeout": 5}
+            ],
+            "PreInvocation": [
+                {"type": "command", "command": _hook_cmd(paths, "PreInvocation", "antigravity"), "timeout": 5}
+            ],
             "PostToolUse": [
                 {
                     "matcher": "write_file|edit_file",
-                    "hooks": [{"type": "command", "command": _hook_cmd(paths, "PostToolUse"), "timeout": 5}],
+                    "hooks": [
+                        {"type": "command", "command": _hook_cmd(paths, "PostToolUse", "antigravity"), "timeout": 5}
+                    ],
                 }
             ],
         }
@@ -165,6 +180,38 @@ You are **{title}**.
 """
 
 
+def _render_claude_subagent_md(paths: SocietyPaths, agent: str, meta: dict[str, Any]) -> str:
+    title = str(meta.get("title") or agent.title())
+    role = str(meta.get("role_summary") or "Specialized workspace agent.")
+    scope = str(meta.get("scope") or "personal")
+    ws = paths.workspace_for(agent)
+    mem_scope = "work" if scope == "work" else "personal"
+    boundary = (
+        "Work-scoped agent: may read work memory (`work-projects.md`) and `workspaces/atlas/`."
+        if scope == "work"
+        else "Personal isolation: NEVER read `workspaces/atlas/` or `state/memory/work-projects.md`."
+    )
+    return f"""---
+name: {agent}
+description: {role}
+tools:
+  - Read
+  - Write
+  - Edit
+  - Grep
+  - Glob
+  - Bash
+---
+
+You are **{title}**.
+
+Workspace root: `{ws}`
+1. Read `{ws / 'GUIDE.md'}` and `{ws / 'ops' / 'NOW.md'}` before responding.
+2. Query scoped memory via `python3 {paths.cli_entrypoint} --root {paths.root} query "<terms>" --scope {mem_scope}`.
+3. {boundary}
+"""
+
+
 def ensure_gitignore(ws: Path) -> bool:
     gi = ws / ".gitignore"
     existing = gi.read_text(encoding="utf-8") if gi.is_file() else ""
@@ -177,8 +224,27 @@ def ensure_gitignore(ws: Path) -> bool:
     return True
 
 
+def configure_claude_agent_view(user_home: Path | None = None, enabled: bool = True) -> Path:
+    """Safely toggle Claude Code defaultToAgentsView in user ~/.claude/settings.json."""
+    home = (user_home or Path.home()).expanduser()
+    claude_dir = home / ".claude"
+    claude_dir.mkdir(parents=True, exist_ok=True)
+    settings_path = claude_dir / "settings.json"
+    data: dict[str, Any] = {}
+    if settings_path.is_file():
+        try:
+            loaded = json.loads(settings_path.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                data = loaded
+        except (OSError, json.JSONDecodeError):
+            data = {}
+    data["defaultToAgentsView"] = bool(enabled)
+    settings_path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    return settings_path
+
+
 def sync_adapters(paths: SocietyPaths) -> list[dict[str, Any]]:
-    """Generate and validate adapters across all enabled workspaces."""
+    """Generate and validate adapters across root (when non-package root) and all enabled workspaces."""
     cfg = load_society_config(paths)
     registry = load_mcp_registry(paths)
     personal_servers = {
@@ -193,6 +259,14 @@ def sync_adapters(paths: SocietyPaths) -> list[dict[str, Any]]:
     json.loads(ag_hooks)
     (paths.state_dir / "antigravity").mkdir(parents=True, exist_ok=True)
     (paths.state_dir / "antigravity" / "hooks.json").write_text(ag_hooks, encoding="utf-8")
+
+    root_claude_dir = paths.root / ".claude"
+    root_agents_dir = root_claude_dir / "agents"
+    root_agents_dir.mkdir(parents=True, exist_ok=True)
+    if paths.root.resolve() != paths.package_root.resolve():
+        root_settings_text = json.dumps(_render_claude_settings(paths), indent=2) + "\n"
+        json.loads(root_settings_text)
+        (root_claude_dir / "settings.json").write_text(root_settings_text, encoding="utf-8")
 
     results: list[dict[str, Any]] = []
     for agent, meta in enabled_agents(cfg).items():
@@ -224,6 +298,12 @@ def sync_adapters(paths: SocietyPaths) -> list[dict[str, Any]]:
         ag_agent_dir = paths.antigravity_agents_dir / agent
         ag_agent_dir.mkdir(parents=True, exist_ok=True)
         (ag_agent_dir / "agent.md").write_text(_render_antigravity_agent_md(paths, agent, meta), encoding="utf-8")
+
+        if paths.root.resolve() != paths.package_root.resolve():
+            (root_agents_dir / f"{agent}.md").write_text(
+                _render_claude_subagent_md(paths, agent, meta),
+                encoding="utf-8",
+            )
 
         results.append(
             {

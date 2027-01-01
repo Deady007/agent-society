@@ -1,34 +1,32 @@
 # First-Run Onboarding Interview
 
-When Agent Society starts and `config/society.json` is missing or `"onboarded": false`, **do not guess user context**. Run this short interview first (2 quick rounds, plain spoken questions) and save the answers cleanly.
+When Agent Society starts and `config/society.json` is missing or `"onboarded": false`, **ask these 5 short numbered questions once** (all optional after Question 1; defaults apply automatically):
 
-## Questions to Ask the User
+1. **Name & Style:** Display name and preferred reply style (default: short plain bullets).
+2. **Work Focus:** Work role & top 1–2 active work tasks for `atlas` (optional).
+3. **Personal Focus:** Any career (`scout`), finance (`penny`), learning (`nirvana`), or content (`studio`) goals (optional).
+4. **Private Names:** Any employer or client names that must NEVER appear in public repos or personal workspaces (optional).
+5. **Claude Left-Panel Agent View:** Should plain `claude` open the left-panel Agent View (`defaultToAgentsView=true` in `~/.claude/settings.json`)? (`y/n`, default `y`)
 
-Ask these 5 grouped questions cleanly in plain text:
+## Fast Save Commands
 
-1. **Identity & Tone:** What name should agents call you, what is your timezone, and how do you want replies phrased (short bullets, direct conversational prose, formal vs casual)?
-2. **Work Context:** What is your job/role, and what active work projects or immediate deadlines are on your plate right now?
-3. **Personal Focus Areas:** Which personal workspaces matter to you (career/interviews with `scout`, budgeting/runway with `penny`, learning/research with `nirvana`, creator workflow with `studio`, cross-CLI sync with `bridge`)?
-4. **Confidentiality Boundaries:** Which company names, client names, or personal details must NEVER appear in public repos, resumes, or personal agents?
-5. **CLIs & Environment:** Are you running locally on a laptop or on a shared Linux server (`local` vs `server`), and which CLIs do you use (`antigravity`, `claude`, `codex`, `gemini`)?
-
-## Saving the Result
-
-### Option A — Interactive Terminal Wizard
+### Interactive 30-Second Wizard
 ```bash
-python3 bin/society.py init
+./setup.sh
 ```
 
-### Option B — Non-Interactive Save (After Conversational Interview)
+### One-Command Save (No Scratchpad Temp Files Needed)
 ```bash
-python3 bin/society.py init --non-interactive \
+./bin/society init --non-interactive \
   --name "<Name>" \
-  --timezone "<TZ>" \
-  --work-summary "<Role and active work>" \
+  --style "<Style>" \
+  --work-summary "<Role>" \
   --work-tasks "<Task 1, Task 2>" \
   --personal-goals "<Goal 1, Goal 2>" \
-  --confidential "<Client A, Employer B>" \
-  --clis "claude,codex,antigravity"
+  --confidential "<Private names>" \
+  --enable-agent-view
 ```
 
-After running either command, all 6 workspaces, CLI adapters, and the FTS5 memory database are ready immediately, and `SessionStart` switches from onboarding mode to live hot context (`ops/NOW.md`).
+Then open the left panel:
+- Claude Code Agent View: `./bin/society view`
+- Universal terminal left panel (SSH / Codex / any shell): `./bin/society panel`

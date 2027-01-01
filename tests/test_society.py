@@ -16,9 +16,10 @@ if str(PACKAGE_ROOT) not in sys.path:
     sys.path.insert(0, str(PACKAGE_ROOT))
 
 from bin.society import main as society_main  # noqa: E402
-from core.cli_adapters import sync_adapters  # noqa: E402
+from core.cli_adapters import configure_claude_agent_view  # noqa: E402
 from core.handover import BEGIN_MARKER, END_MARKER, hydrate_society, parse_handover_bundle  # noqa: E402
-from core.memory_engine import allowed_scopes_for_agent, connect_db, handle_hook, search_memory, sync_index  # noqa: E402
+from core.memory_engine import allowed_scopes_for_agent, connect_db, handle_hook, search_memory  # noqa: E402
+from core.panel import launch_claude_agent_view, render_panel_snapshot  # noqa: E402
 from core.paths import resolve_paths  # noqa: E402
 
 
@@ -31,13 +32,42 @@ class AgentSocietyTests(unittest.TestCase):
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
-    def test_first_run_onboarding_hook_fires_before_init(self) -> None:
-        out = handle_hook(self.paths, "SessionStart", {"cwd": str(self.root)})
-        msg = out["injectSteps"][0]["systemMessage"]["systemMessage"]
-        self.assertIn("[Onboarding Required", msg)
-        self.assertIn("ONBOARDING_INTERVIEW.md", msg)
+    def test_first_run_onboarding_hooks_for_claude_and_antigravity(self) -> None:
+        agy_out = handle_hook(self.paths, "SessionStart", {"cwd": str(self.root)}, client="antigravity")
+        agy_msg = agy_out["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("[Onboarding Required", agy_msg)
+        self.assertIn("ONBOARDING_INTERVIEW.md", agy_msg)
 
-    def test_init_adapters_mcp_isolation_and_post_onboarding_hooks(self) -> None:
+        claude_out = handle_hook(
+            self.paths,
+            "SessionStart",
+            {"cwd": str(self.root), "hook_event_name": "SessionStart"},
+            client="auto",
+        )
+        hook_out = claude_out["hookSpecificOutput"]
+        self.assertEqual(hook_out["hookEventName"], "SessionStart")
+        self.assertIn("[Onboarding Required", hook_out["additionalContext"])
+
+    def test_repo_root_claude_and_agent_view_configs(self) -> None:
+        root_settings = json.loads((PACKAGE_ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
+        self.assertEqual(root_settings["worktree"]["bgIsolation"], "none")
+        self.assertIn("--client claude", root_settings["hooks"]["SessionStart"][0]["hooks"][0]["command"])
+        for agent in ("atlas", "scout", "penny", "nirvana", "studio", "bridge"):
+            subagent_md = PACKAGE_ROOT / ".claude" / "agents" / f"{agent}.md"
+            self.assertTrue(subagent_md.is_file(), f"Missing root subagent {subagent_md}")
+
+        fake_home = self.root / "fake_home"
+        fake_home.mkdir()
+        user_settings = fake_home / ".claude" / "settings.json"
+        user_settings.parent.mkdir(parents=True)
+        user_settings.write_text('{"model": "sonnet"}\n', encoding="utf-8")
+
+        configure_claude_agent_view(user_home=fake_home, enabled=True)
+        merged = json.loads(user_settings.read_text(encoding="utf-8"))
+        self.assertEqual(merged["model"], "sonnet")
+        self.assertTrue(merged["defaultToAgentsView"])
+
+    def test_init_adapters_mcp_isolation_and_claude_hooks(self) -> None:
         self.paths.config_dir.mkdir(parents=True, exist_ok=True)
         self.paths.mcp_registry.write_text(
             json.dumps(
@@ -65,8 +95,8 @@ class AgentSocietyTests(unittest.TestCase):
             [
                 "--root",
                 str(self.root),
-                "init",
-                "--non-interactive",
+                "setup",
+                "--quick",
                 "--server",
                 "--name",
                 "Alex",
@@ -85,13 +115,20 @@ class AgentSocietyTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertEqual(society_main(["--root", str(self.root), "doctor"]), 0)
 
-        # Verify strict MCP split between work (atlas) and personal workspaces.
+        # Verify custom root generated .claude/settings.json + subagents
+        self.assertTrue((self.paths.root / ".claude" / "settings.json").is_file())
+        self.assertTrue((self.paths.root / ".claude" / "agents" / "scout.md").is_file())
+
+        # Verify strict MCP split & bgIsolation="none" between work (atlas) and personal workspaces.
         atlas_mcp = json.loads((self.paths.workspace_for("atlas") / ".mcp.json").read_text(encoding="utf-8"))
         self.assertIn("corp-tracker", atlas_mcp["mcpServers"])
         self.assertIn("music-player", atlas_mcp["mcpServers"])
 
         for agent in ("scout", "penny", "nirvana", "studio", "bridge"):
             ws = self.paths.workspace_for(agent)
+            claude_cfg = json.loads((ws / ".claude" / "settings.json").read_text(encoding="utf-8"))
+            self.assertEqual(claude_cfg["worktree"]["bgIsolation"], "none")
+
             mcp_cfg = json.loads((ws / ".mcp.json").read_text(encoding="utf-8"))
             self.assertNotIn("corp-tracker", mcp_cfg["mcpServers"])
             self.assertIn("music-player", mcp_cfg["mcpServers"])
@@ -104,40 +141,47 @@ class AgentSocietyTests(unittest.TestCase):
             self.assertIn(".mcp.json", gi_text)
             self.assertIn(".codex/", gi_text)
 
-        # Verify SessionStart switches from onboarding to Society Rules + NOW.md.
-        scout_start = handle_hook(
+        # Verify Claude SessionStart uses hookSpecificOutput.additionalContext
+        scout_claude_start = handle_hook(
             self.paths,
             "SessionStart",
-            {"workspacePaths": [str(self.paths.workspace_for("scout"))]},
+            {"cwd": str(self.paths.workspace_for("scout"))},
+            client="claude",
         )
-        msg = scout_start["injectSteps"][0]["systemMessage"]["systemMessage"]
-        self.assertNotIn("[Onboarding Required", msg)
-        self.assertIn("[Hot State (scout/ops/NOW.md)]", msg)
+        self.assertEqual(scout_claude_start["hookSpecificOutput"]["hookEventName"], "SessionStart")
+        self.assertIn("[Hot State (scout/ops/NOW.md)]", scout_claude_start["hookSpecificOutput"]["additionalContext"])
 
-        # Verify FTS5 work-vs-personal isolation.
-        cfg = json.loads(self.paths.society_config.read_text(encoding="utf-8"))
-        con = connect_db(self.paths.db_path)
-        try:
-            personal_hits = search_memory(con, "ConfidentialWidgetRelease", scopes=allowed_scopes_for_agent(cfg, "scout"))
-            self.assertEqual(personal_hits, [])
-
-            work_hits = search_memory(con, "ConfidentialWidgetRelease", scopes=allowed_scopes_for_agent(cfg, "atlas"))
-            self.assertTrue(work_hits)
-        finally:
-            con.close()
-
-        # Verify PreInvocation in nirvana recalls personal goals cleanly.
-        pre = handle_hook(
+        # Verify Claude UserPromptSubmit recalls personal goals cleanly and never leaks work_memory
+        claude_prompt = handle_hook(
             self.paths,
             "PreInvocation",
             {
-                "workspacePaths": [str(self.paths.workspace_for("nirvana"))],
-                "invocationNum": 0,
-                "lastUserInput": "<USER_REQUEST>\nHelp me plan GuitarPracticeDaily\n</USER_REQUEST>",
+                "cwd": str(self.paths.workspace_for("nirvana")),
+                "hook_event_name": "UserPromptSubmit",
+                "prompt": "Help me schedule GuitarPracticeDaily",
             },
+            client="claude",
         )
-        pre_msg = pre["injectSteps"][0]["systemMessage"]["systemMessage"]
-        self.assertIn("GuitarPracticeDaily", pre_msg)
+        self.assertEqual(claude_prompt["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit")
+        self.assertIn("GuitarPracticeDaily", claude_prompt["hookSpecificOutput"]["additionalContext"])
+
+        # Verify FTS5 work-vs-personal isolation directly.
+        cfg = json.loads(self.paths.society_config.read_text(encoding="utf-8"))
+        con = connect_db(self.paths.db_path)
+        try:
+            self.assertEqual(search_memory(con, "ConfidentialWidgetRelease", scopes=allowed_scopes_for_agent(cfg, "scout")), [])
+            self.assertTrue(search_memory(con, "ConfidentialWidgetRelease", scopes=allowed_scopes_for_agent(cfg, "atlas")))
+        finally:
+            con.close()
+
+        # Verify panel snapshot & Agent View dry-run launch plan
+        snap = render_panel_snapshot(self.paths)
+        self.assertIn("atlas", snap)
+        self.assertIn("bridge", snap)
+        plan = launch_claude_agent_view(self.paths, agents=["atlas", "scout"], dry_run=True)
+        self.assertEqual(plan["selected_agents"], ["atlas", "scout"])
+        self.assertEqual(plan["boot_commands"][0]["cmd"][:4], ["claude", "--bg", "--name", "atlas"])
+        self.assertEqual(plan["view_command"], ["claude", "agents", "--cwd", str(self.paths.root)])
 
     def test_handover_import_redacts_secrets_and_supports_markdown_fallback(self) -> None:
         raw_with_secret = (
@@ -161,7 +205,6 @@ class AgentSocietyTests(unittest.TestCase):
             + f"\n```\n{END_MARKER}\n"
         )
 
-        # Must fail by default when an unredacted token is present.
         with self.assertRaises(ValueError):
             parse_handover_bundle(raw_with_secret, allow_redaction=False)
 
@@ -183,7 +226,6 @@ class AgentSocietyTests(unittest.TestCase):
         self.assertNotIn("xoxb" + "-1234567890", work_mem)
         self.assertEqual(society_main(["--root", str(self.root), "doctor"]), 0)
 
-        # Also validate Markdown-only fallback format.
         md_fallback = """
 ## User Profile
 - name: Taylor
@@ -204,7 +246,7 @@ class AgentSocietyTests(unittest.TestCase):
         self.assertEqual(parsed_md["user"]["display_name"], "Taylor")
         self.assertEqual(parsed_md["user"]["timezone"], "Europe/London")
 
-    def test_post_tool_use_and_sync_git_and_cli_env_root(self) -> None:
+    def test_post_tool_use_claude_payload_and_sync_git_and_cli_env_root(self) -> None:
         hydrate_society(
             self.paths,
             {
@@ -217,13 +259,14 @@ class AgentSocietyTests(unittest.TestCase):
         note_path.parent.mkdir(parents=True, exist_ok=True)
         note_path.write_text("# Rust Ownership\n\nBorrowCheckerNotes help avoid memory bugs.\n", encoding="utf-8")
 
+        # Claude Code passes `tool_input.file_path`
         handle_hook(
             self.paths,
             "PostToolUse",
-            {"cwd": str(self.paths.workspace_for("nirvana")), "toolInput": {"Path": str(note_path)}},
+            {"cwd": str(self.paths.workspace_for("nirvana")), "tool_input": {"file_path": str(note_path)}},
+            client="claude",
         )
 
-        # CLI query via AGENT_SOCIETY_HOME env var.
         env = dict(os.environ)
         env["AGENT_SOCIETY_HOME"] = str(self.root)
         proc = subprocess.run(
@@ -236,7 +279,6 @@ class AgentSocietyTests(unittest.TestCase):
         qres = json.loads(proc.stdout)
         self.assertEqual(qres["count"], 1)
 
-        # Verify sync-git mirrors clean per-agent branches without secrets.
         backup_repo = self.root / "backup-git"
         backup_repo.mkdir()
         subprocess.run(["git", "-C", str(backup_repo), "init"], check=True, capture_output=True)

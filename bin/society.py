@@ -17,45 +17,86 @@ PACKAGE_ROOT = Path(__file__).resolve().parent.parent
 if str(PACKAGE_ROOT) not in sys.path:
     sys.path.insert(0, str(PACKAGE_ROOT))
 
-from core.cli_adapters import sync_adapters  # noqa: E402
-from core.handover import hydrate_society, interactive_interview, parse_handover_bundle  # noqa: E402
+from core.cli_adapters import configure_claude_agent_view, sync_adapters  # noqa: E402
+from core.handover import (  # noqa: E402
+    detect_local_timezone,
+    hydrate_society,
+    interactive_interview,
+    parse_handover_bundle,
+)
 from core.memory_engine import allowed_scopes_for_agent, connect_db, handle_hook, search_memory, sync_index  # noqa: E402
+from core.panel import launch_claude_agent_view, render_panel_snapshot, run_terminal_panel  # noqa: E402
 from core.paths import load_society_config, resolve_paths  # noqa: E402
 from core.secret_guard import scan_tree_for_secrets  # noqa: E402
 from core.sync_git import sync_branches  # noqa: E402
 
 
+def _build_payload_from_args(args: argparse.Namespace) -> dict[str, Any]:
+    return {
+        "user": {
+            "display_name": args.name or os.environ.get("USER") or "User",
+            "timezone": args.timezone or detect_local_timezone(),
+            "communication_style": args.style or "Short plain bullets, outcome-first.",
+            "confidentiality_rules": [c.strip() for c in (args.confidential or "").split(",") if c.strip()]
+            or ["Never expose private employer or client names in public repos."],
+        },
+        "work": {
+            "summary": args.work_summary or "",
+            "active_tasks": [t.strip() for t in (args.work_tasks or "").split(",") if t.strip()],
+        },
+        "personal": {
+            "goals": [g.strip() for g in (args.personal_goals or "").split(",") if g.strip()],
+        },
+        "environment": {
+            "mode": "server" if getattr(args, "server", False) else "local",
+            "preferred_clis": [
+                c.strip()
+                for c in (getattr(args, "clis", None) or "claude,codex,antigravity,server").split(",")
+                if c.strip()
+            ],
+        },
+        "enabled_agents": [
+            a.strip()
+            for a in (getattr(args, "agents", None) or "atlas,scout,penny,nirvana,studio,bridge").split(",")
+            if a.strip()
+        ],
+    }
+
+
 def _cmd_init(args: argparse.Namespace) -> int:
     paths = resolve_paths(args.root)
+    enable_av = bool(args.enable_agent_view)
     if args.non_interactive:
-        payload: dict[str, Any] = {
-            "user": {
-                "display_name": args.name or "User",
-                "timezone": args.timezone or "UTC",
-                "communication_style": args.style or "Plain spoken English, short sentences, outcome-first.",
-                "confidentiality_rules": [c.strip() for c in (args.confidential or "").split(",") if c.strip()]
-                or ["Never expose private employer or client names in public repos."],
-            },
-            "work": {
-                "summary": args.work_summary or "",
-                "active_tasks": [t.strip() for t in (args.work_tasks or "").split(",") if t.strip()],
-            },
-            "personal": {
-                "goals": [g.strip() for g in (args.personal_goals or "").split(",") if g.strip()],
-            },
-            "environment": {
-                "mode": "server" if args.server else "local",
-                "preferred_clis": [c.strip() for c in (args.clis or "antigravity,claude,codex,server").split(",") if c.strip()],
-            },
-            "enabled_agents": [a.strip() for a in (args.agents or "atlas,scout,penny,nirvana,studio,bridge").split(",") if a.strip()],
-        }
+        payload = _build_payload_from_args(args)
     else:
-        payload = interactive_interview()
+        payload, prompted_av = interactive_interview()
+        enable_av = enable_av or prompted_av
         if args.server:
             payload["environment"]["mode"] = "server"
 
-    res = hydrate_society(paths, payload)
+    res = hydrate_society(paths, payload, enable_claude_agent_view=enable_av)
     print(json.dumps(res, indent=2))
+    return 0
+
+
+def _cmd_setup(args: argparse.Namespace) -> int:
+    paths = resolve_paths(args.root)
+    enable_av = bool(args.enable_agent_view)
+    if args.quick:
+        payload = _build_payload_from_args(args)
+    else:
+        payload, prompted_av = interactive_interview()
+        enable_av = enable_av or prompted_av
+        if args.server:
+            payload["environment"]["mode"] = "server"
+
+    res = hydrate_society(paths, payload, enable_claude_agent_view=enable_av)
+    print("\nSetup complete!")
+    print(json.dumps(res, indent=2))
+    if not args.quick:
+        print("\nNext steps:")
+        print("  - Claude Agent View (left panel): ./bin/society view")
+        print("  - Universal terminal left panel:  ./bin/society panel")
     return 0
 
 
@@ -65,8 +106,8 @@ def _cmd_onboard(args: argparse.Namespace) -> int:
     if args.show_prompt:
         print(interview_file.read_text(encoding="utf-8"))
         return 0
-    payload = interactive_interview()
-    res = hydrate_society(paths, payload)
+    payload, enable_av = interactive_interview()
+    res = hydrate_society(paths, payload, enable_claude_agent_view=enable_av)
     print(json.dumps(res, indent=2))
     return 0
 
@@ -82,7 +123,7 @@ def _cmd_import_handover(args: argparse.Namespace) -> int:
     paths = resolve_paths(args.root)
     raw = sys.stdin.read() if args.file == "-" else Path(args.file).expanduser().read_text(encoding="utf-8")
     parsed, secret_hits = parse_handover_bundle(raw, allow_redaction=args.allow_redaction)
-    res = hydrate_society(paths, parsed)
+    res = hydrate_society(paths, parsed, enable_claude_agent_view=args.enable_agent_view)
     res["redacted_secret_types"] = secret_hits
     print(json.dumps(res, indent=2))
     return 0
@@ -91,8 +132,38 @@ def _cmd_import_handover(args: argparse.Namespace) -> int:
 def _cmd_adapters(args: argparse.Namespace) -> int:
     paths = resolve_paths(args.root)
     summary = sync_adapters(paths)
-    print(json.dumps({"root": str(paths.root), "synced": summary}, indent=2))
+    out: dict[str, Any] = {"root": str(paths.root), "synced": summary}
+    if args.enable_agent_view:
+        out["claude_agent_view_settings"] = str(configure_claude_agent_view(enabled=True))
+    elif args.disable_agent_view:
+        out["claude_agent_view_settings"] = str(configure_claude_agent_view(enabled=False))
+    print(json.dumps(out, indent=2))
     return 0
+
+
+def _cmd_view(args: argparse.Namespace) -> int:
+    paths = resolve_paths(args.root)
+    agents = [a.strip() for a in args.agents.split(",") if a.strip()] if args.agents else None
+    res = launch_claude_agent_view(
+        paths,
+        agents=agents,
+        boot=not args.no_boot,
+        all_projects=args.all_projects,
+        enable_default=args.enable_default,
+        dry_run=args.dry_run,
+    )
+    if args.dry_run or not res.get("claude_installed", False):
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("claude_installed", False) else 1
+    return int(res.get("exit_code", 0))
+
+
+def _cmd_panel(args: argparse.Namespace) -> int:
+    paths = resolve_paths(args.root)
+    if args.snapshot:
+        print(render_panel_snapshot(paths))
+        return 0
+    return run_terminal_panel(paths, default_cli=args.cli)
 
 
 def _cmd_index(args: argparse.Namespace) -> int:
@@ -127,7 +198,7 @@ def _cmd_hook(args: argparse.Namespace) -> int:
     try:
         raw_stdin = sys.stdin.read().strip()
         payload = json.loads(raw_stdin) if raw_stdin else {}
-        out = handle_hook(paths, args.event, payload if isinstance(payload, dict) else {})
+        out = handle_hook(paths, args.event, payload if isinstance(payload, dict) else {}, client=args.client)
     except Exception:
         out = {}
     sys.stdout.write(json.dumps(out) + "\n")
@@ -139,7 +210,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
     cfg = load_society_config(paths)
     ws = paths.workspace_for(args.agent)
     if not ws.is_dir():
-        raise FileNotFoundError(f"Workspace for '{args.agent}' not initialized at {ws}. Run `society init` first.")
+        raise FileNotFoundError(f"Workspace for '{args.agent}' not initialized at {ws}. Run `./setup.sh` first.")
 
     cli_choice = args.cli
     if cli_choice == "auto":
@@ -191,7 +262,10 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
                 continue
             checked_files += 1
             if target.suffix == ".json":
-                json.loads(target.read_text(encoding="utf-8"))
+                parsed = json.loads(target.read_text(encoding="utf-8"))
+                if req == ".claude/settings.json":
+                    if (parsed.get("worktree") or {}).get("bgIsolation") != "none":
+                        issues.append(f"Missing worktree.bgIsolation='none' in {target}")
             elif target.suffix == ".toml":
                 tomllib.loads(target.read_text(encoding="utf-8"))
 
@@ -216,6 +290,20 @@ def _cmd_sync_git(args: argparse.Namespace) -> int:
     return 0
 
 
+def _add_profile_flags(ap: argparse.ArgumentParser) -> None:
+    ap.add_argument("--server", action="store_true", help="Configure for shared Linux server CLI usage")
+    ap.add_argument("--name")
+    ap.add_argument("--timezone")
+    ap.add_argument("--style")
+    ap.add_argument("--work-summary")
+    ap.add_argument("--work-tasks")
+    ap.add_argument("--personal-goals")
+    ap.add_argument("--confidential")
+    ap.add_argument("--clis")
+    ap.add_argument("--agents")
+    ap.add_argument("--enable-agent-view", action="store_true", help="Set defaultToAgentsView=true in ~/.claude/settings.json")
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description="Agent Society cross-CLI multi-agent harness")
     ap.add_argument("--root", help="Runtime home (defaults to $AGENT_SOCIETY_HOME or repo root)")
@@ -223,16 +311,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_init = sub.add_parser("init", help="Initialize Agent Society interactively or via flags")
     p_init.add_argument("--non-interactive", action="store_true")
-    p_init.add_argument("--server", action="store_true", help="Configure for shared Linux server CLI usage")
-    p_init.add_argument("--name")
-    p_init.add_argument("--timezone")
-    p_init.add_argument("--style")
-    p_init.add_argument("--work-summary")
-    p_init.add_argument("--work-tasks")
-    p_init.add_argument("--personal-goals")
-    p_init.add_argument("--confidential")
-    p_init.add_argument("--clis")
-    p_init.add_argument("--agents")
+    _add_profile_flags(p_init)
+
+    p_setup = sub.add_parser("setup", help="Simple guided setup (or --quick with smart defaults)")
+    p_setup.add_argument("--quick", action="store_true", help="Accept smart OS defaults with zero prompts")
+    _add_profile_flags(p_setup)
 
     p_onb = sub.add_parser("onboard", help="Run onboarding interview or print the interview prompt")
     p_onb.add_argument("--show-prompt", action="store_true")
@@ -242,8 +325,22 @@ def build_parser() -> argparse.ArgumentParser:
     p_imp = sub.add_parser("import-handover", help="Import structured handover context from another CLI")
     p_imp.add_argument("file", help="Path to handover .md/.json file or '-' for stdin")
     p_imp.add_argument("--allow-redaction", action="store_true", help="Automatically redact secret tokens on import")
+    p_imp.add_argument("--enable-agent-view", action="store_true")
 
-    sub.add_parser("adapters", help="Regenerate Claude, Codex, and Antigravity adapters")
+    p_adp = sub.add_parser("adapters", help="Regenerate Claude, Codex, and Antigravity adapters")
+    p_adp.add_argument("--enable-agent-view", action="store_true")
+    p_adp.add_argument("--disable-agent-view", action="store_true")
+
+    p_view = sub.add_parser("view", aliases=["agent-view"], help="Boot agents and open Claude Code Left-Panel Agent View")
+    p_view.add_argument("--agents", help="Comma-separated agent list (default: all enabled)")
+    p_view.add_argument("--no-boot", action="store_true", help="Open claude agents without spawning background sessions")
+    p_view.add_argument("--all-projects", action="store_true", help="Show all Claude background projects, not only --cwd")
+    p_view.add_argument("--enable-default", action="store_true", help="Set defaultToAgentsView=true in ~/.claude/settings.json")
+    p_view.add_argument("--dry-run", action="store_true", help="Print commands without spawning claude")
+
+    p_panel = sub.add_parser("panel", help="Open universal terminal left-panel agent switcher (works on SSH/Codex/Claude)")
+    p_panel.add_argument("--cli", default="auto", choices=["auto", "claude", "codex", "agy", "gemini", "sh"])
+    p_panel.add_argument("--snapshot", action="store_true", help="Print non-interactive panel roster summary")
 
     p_idx = sub.add_parser("index", help="Build or refresh FTS5 memory index")
     p_idx.add_argument("--scope", choices=["all", "work", "personal"], default="all")
@@ -255,8 +352,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_hook = sub.add_parser("hook", help="Handle lifecycle hook JSON via stdin")
     p_hook.add_argument("event", choices=["SessionStart", "PreInvocation", "PostToolUse"])
+    p_hook.add_argument("--client", default="auto", choices=["auto", "claude", "antigravity"])
 
-    p_run = sub.add_parser("run", help="Launch an agent workspace with Antigravity, Claude, Codex, or shell")
+    p_run = sub.add_parser("run", help="Launch a single agent workspace with Antigravity, Claude, Codex, or shell")
     p_run.add_argument("--agent", default="atlas")
     p_run.add_argument("--cli", default="auto", choices=["auto", "claude", "codex", "agy", "gemini"])
 
@@ -277,10 +375,14 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     handlers = {
         "init": _cmd_init,
+        "setup": _cmd_setup,
         "onboard": _cmd_onboard,
         "handover-prompt": _cmd_handover_prompt,
         "import-handover": _cmd_import_handover,
         "adapters": _cmd_adapters,
+        "view": _cmd_view,
+        "agent-view": _cmd_view,
+        "panel": _cmd_panel,
         "index": _cmd_index,
         "query": _cmd_query,
         "hook": _cmd_hook,
