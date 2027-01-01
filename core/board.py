@@ -409,6 +409,20 @@ def promote_notice_to_task(
     return {"notice": updated_notice, "task": task}
 
 
+def _read_ws_mcp_entries(ws: Path) -> dict[str, dict[str, Any]]:
+    for cand in (ws / ".mcp.json", ws / ".agents" / "mcp_config.json"):
+        if not cand.is_file():
+            continue
+        try:
+            data = json.loads(cand.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        servers = data.get("mcpServers") if isinstance(data, dict) else None
+        if isinstance(servers, dict) and servers:
+            return {str(k): v for k, v in servers.items() if isinstance(v, dict)}
+    return {}
+
+
 def integrations_summary(paths: SocietyPaths, cfg: dict[str, Any] | None = None) -> dict[str, Any]:
     """Return secret-free MCP/connector matrix partitioned strictly across work vs personal."""
     cfg_data = cfg if isinstance(cfg, dict) else load_society_config(paths)
@@ -424,7 +438,7 @@ def integrations_summary(paths: SocietyPaths, cfg: dict[str, Any] | None = None)
             entry = raw_map[name]
             if not isinstance(entry, dict):
                 continue
-            transport = "http" if ("url" in entry or "serverUrl" in entry) else "stdio"
+            transport = "http" if ("url" in entry or "serverUrl" in entry or entry.get("type") == "http") else "stdio"
             dst.append(
                 {
                     "name": name,
@@ -435,6 +449,37 @@ def integrations_summary(paths: SocietyPaths, cfg: dict[str, Any] | None = None)
             )
 
     active = enabled_agents(cfg_data)
+    if not work_list and not personal_list:
+        ws_personal: dict[str, dict[str, Any]] = {}
+        ws_work: dict[str, dict[str, Any]] = {}
+        for ag, meta in active.items():
+            entries = _read_ws_mcp_entries(paths.workspace_for(ag, cfg_data))
+            if meta.get("scope") == "work":
+                ws_work.update(entries)
+            else:
+                ws_personal.update(entries)
+        for name in sorted(ws_personal):
+            entry = ws_personal[name]
+            personal_list.append(
+                {
+                    "name": name,
+                    "scope": "personal",
+                    "transport": "http" if ("url" in entry or "serverUrl" in entry or entry.get("type") == "http") else "stdio",
+                    "enabled": not bool(entry.get("disabled", False)),
+                }
+            )
+        for name in sorted(ws_work):
+            if name in ws_personal:
+                continue
+            entry = ws_work[name]
+            work_list.append(
+                {
+                    "name": name,
+                    "scope": "work",
+                    "transport": "http" if ("url" in entry or "serverUrl" in entry or entry.get("type") == "http") else "stdio",
+                    "enabled": not bool(entry.get("disabled", False)),
+                }
+            )
     return {
         "registry_exists": paths.mcp_registry.is_file(),
         "registry_path": str(paths.mcp_registry),

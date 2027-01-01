@@ -917,6 +917,21 @@ class AgentSocietyTests(unittest.TestCase):
         self.assertEqual(integ["work_servers"][0]["name"], "corp-chat")
         self.assertNotIn("secret-work-val", json.dumps(integ))
 
+        # Workspace .mcp.json fallback (e.g. external workspaces with no mcp_registry.json)
+        self.paths.mcp_registry.unlink()
+        (self.paths.workspace_for("atlas") / ".mcp.json").write_text(
+            json.dumps({"mcpServers": {"work-api": {"type": "http", "url": "https://w.example.com", "headers": {"Authorization": "Bearer dont-leak"}}, "shared-mcp": {"command": "uvx"}}}),
+            encoding="utf-8",
+        )
+        (self.paths.workspace_for("scout") / ".mcp.json").write_text(
+            json.dumps({"mcpServers": {"shared-mcp": {"command": "uvx"}}}),
+            encoding="utf-8",
+        )
+        integ_ws = json.loads(self._run_cli("integrations", "--json").stdout)
+        self.assertEqual([s["name"] for s in integ_ws["work_servers"]], ["work-api"])
+        self.assertEqual([s["name"] for s in integ_ws["personal_servers"]], ["shared-mcp"])
+        self.assertNotIn("dont-leak", json.dumps(integ_ws))
+
         hub_st = build_hub_state(self.paths)
         self.assertIn("tasks", hub_st)
         self.assertIn("board", hub_st)
