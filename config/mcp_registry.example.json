@@ -1,0 +1,26 @@
+{
+  "work": {
+    "issue-tracker": {
+      "type": "http",
+      "url": "https://tracker.example.com/mcp",
+      "headers": {
+        "Authorization": "Bearer ${WORK_TRACKER_TOKEN}"
+      }
+    },
+    "team-chat": {
+      "type": "stdio",
+      "command": "npx",
+      "args": ["-y", "@example/team-chat-mcp"],
+      "env": {
+        "TEAM_CHAT_TOKEN": "${TEAM_CHAT_TOKEN}"
+      }
+    }
+  },
+  "personal": {
+    "music-player": {
+      "type": "stdio",
+      "command": "example-music-mcp",
+      "args": []
+    }
+  }
+}

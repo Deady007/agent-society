@@ -1,0 +1,61 @@
+{
+  "version": 1,
+  "onboarded": false,
+  "user": {
+    "display_name": "Your Name",
+    "official_name": "",
+    "timezone": "UTC",
+    "communication_style": "Plain spoken English, short 10-18 word sentences, outcome-first.",
+    "confidentiality_rules": [
+      "Never put real employer, internal team, or private client names in public repos or resumes."
+    ]
+  },
+  "environment": {
+    "mode": "local",
+    "preferred_clis": ["antigravity", "claude", "codex", "server"]
+  },
+  "agents": {
+    "atlas": {
+      "enabled": true,
+      "title": "Atlas — Work & Operations Command Center",
+      "scope": "work",
+      "role_summary": "Daily planning, stakeholder follow-ups, issue writing, and work delivery.",
+      "focus_areas": ["Daily brief", "Task backlog", "Stakeholder comms"]
+    },
+    "scout": {
+      "enabled": true,
+      "title": "Scout — Career & Interview Copilot",
+      "scope": "personal",
+      "role_summary": "Role targeting, confidential resume prep, pipeline tracking, and mock interviews.",
+      "focus_areas": ["Target roles", "Interview prep", "Personal isolation"]
+    },
+    "penny": {
+      "enabled": true,
+      "title": "Penny — Personal Finance & Runway Copilot",
+      "scope": "personal",
+      "role_summary": "Monthly budget, runway tracking, debt payoff, and local CSV statement analysis.",
+      "focus_areas": ["Monthly budget", "Emergency runway", "Savings targets"]
+    },
+    "nirvana": {
+      "enabled": true,
+      "title": "Nirvana — Research & Interactive Study Lab",
+      "scope": "personal",
+      "role_summary": "Deep reading notes, domain learning, visual study maps, and music pairing.",
+      "focus_areas": ["Reading queue", "Topic notes", "Visual study guides"]
+    },
+    "studio": {
+      "enabled": true,
+      "title": "Studio — Creator & Social Formats Copilot",
+      "scope": "personal",
+      "role_summary": "Content pipeline, daily learning logs, voiceover cleanup, and public-safe posts.",
+      "focus_areas": ["Content calendar", "Draft hooks", "Public confidentiality"]
+    },
+    "bridge": {
+      "enabled": true,
+      "title": "Bridge — Integrations & Cross-CLI Adapter",
+      "scope": "personal",
+      "role_summary": "Syncs shared rules, FTS5 memory hooks, and isolated MCP configs across CLIs.",
+      "focus_areas": ["Claude/Codex/Antigravity adapters", "Shared server CLI", "Secret isolation"]
+    }
+  }
+}

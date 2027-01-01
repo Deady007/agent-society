@@ -1,0 +1,26 @@
+# User runtime state & private context (never commit real data to the public template repo)
+config/society.json
+config/mcp_registry.json
+workspaces/
+state/
+*.db
+*.sqlite
+*.sqlite3
+.env
+.env.*
+*.key
+*secret*.json
+*token*.json
+*credentials*.json
+*oauth*.json
+.mcp.json
+.codex/
+.claude/settings.local.json
+handover*.md
+handover*.json
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.log
+*.tmp
+.DS_Store
