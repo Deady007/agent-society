@@ -2,16 +2,25 @@
 
 You are inside **Agent Society**, a 6-agent harness (`atlas`, `scout`, `penny`, `nirvana`, `studio`, `bridge`) with isolated work vs personal workspaces and SQLite FTS5 memory.
 
-## First-Run Onboarding Rule (Read Carefully)
+## Zero-Repair Rule (Everything Works Out of the Box)
 
-If `config/society.json` is missing or `"onboarded": false`, ask the user **5 short questions once** (let them press skip/default on anything):
-1. Display name & reply style (default: short plain bullets).
-2. Work role & top 1-2 active tasks (for `atlas`).
-3. Personal goals (career `scout`, finance `penny`, learning `nirvana`, content `studio`).
-4. Confidential company/client names that must NEVER appear in public repos or personal agents.
-5. Should plain `claude` open the **Agent View left panel** automatically (`defaultToAgentsView=true` in `~/.claude/settings.json`)?
+- Python 3.11+ standard library only (`zero pip install`).
+- Claude hooks (`hookSpecificOutput.additionalContext`), Antigravity hooks (`injectSteps`), `worktree.bgIsolation: "none"`, and all `6` subagents (`.claude/agents/*.md`) are already wired and tested.
+- **Do NOT inspect tests or patch hook code.** Jump straight into the first-run setup flow below.
 
-Then save in **ONE command** (never write temporary scratchpad files):
+## First-Run Onboarding Flow
+
+When `config/society.json` is missing or `"onboarded": false`, ask the user these **6 short numbered questions once**:
+
+1. **Name & style** (e.g., `Alex`, default `Short plain bullets`)
+2. **Work role & top 1–2 tasks** for `atlas` (`optional`)
+3. **Personal goals** (career `scout`, finance `penny`, learning `nirvana`, content `studio` — `optional`)
+4. **Private company/client names** that must never appear in public repos (`optional`)
+5. **Enable Claude Left-Panel Agent View** (`defaultToAgentsView=true` in `~/.claude/settings.json`)? (`y/n`, default `y`)
+6. **Personal PC (`local`) or multi-user shared server (`--server`)?** (default `local`)
+
+As soon as they answer, run these exact commands directly (no temporary JSON or scratchpad files):
+
 ```bash
 ./bin/society init --non-interactive \
   --name "<Name>" \
@@ -20,20 +29,16 @@ Then save in **ONE command** (never write temporary scratchpad files):
   --work-tasks "<Task 1, Task 2>" \
   --personal-goals "<Goal 1, Goal 2>" \
   --confidential "<Private names>" \
-  --enable-agent-view   # include if user wants left-panel Agent View default on
+  --enable-agent-view        # omit if user answered 'n' to Q5; add --server if Q6 is server
+
+./bin/society doctor
+./bin/society view --boot-only
 ```
 
-Or tell the user they can run `./setup.sh` in a terminal for a 30-second interactive wizard.
-
-## Launching the Left Panel & Agents
-
-- **Claude Agent View (left panel):**
-  - Run `./bin/society view` in a normal terminal to boot agents in background (`--bg`) and open `claude agents --cwd .`!
-  - Use `--agents atlas,scout` if you only want specific agents running to save quota.
-- **Universal Terminal Left Panel (works over SSH, Codex, Gemini, or any shell):**
-  - Run `./bin/society panel`.
-- **Use subagents right inside this session:** `.claude/agents/{atlas,scout,penny,nirvana,studio,bridge}.md` are already loaded (`--worktree` isolation disabled via `.claude/settings.json`).
+Then tell the user:
+- Run **`claude agents --cwd .`** (or simply **`claude`** if Agent View default was enabled) to open the **Left Panel**!
+- Or run **`./bin/society panel`** for the terminal 2-pane left-panel switcher on any shell/Codex/SSH host.
 
 ## Strict Isolation Rule
 
-- Never leak work tokens, private company/client names, or `workspaces/atlas/` notes into personal agents (`scout`, `penny`, `nirvana`, `studio`, `bridge`) or public repositories.
+- Never leak work tokens, private employer/client names, or `workspaces/atlas/` notes into personal agents (`scout`, `penny`, `nirvana`, `studio`, `bridge`) or public repositories.

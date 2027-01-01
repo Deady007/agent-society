@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import curses
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -26,16 +27,24 @@ def detected_clis() -> list[str]:
     return [c for c in ("claude", "codex", "agy", "gemini") if shutil.which(c)]
 
 
+def _clean_claude_env() -> dict[str, str]:
+    """Return environment safe for spawning nested Claude CLI sessions."""
+    env = dict(os.environ)
+    env.pop("CLAUDECODE", None)
+    return env
+
+
 def launch_claude_agent_view(
     paths: SocietyPaths,
     agents: list[str] | None = None,
     boot: bool = True,
+    boot_only: bool = False,
     all_projects: bool = False,
     enable_default: bool = False,
     dry_run: bool = False,
     user_home: Path | None = None,
 ) -> dict[str, Any]:
-    """Boot background Claude agent sessions and open `claude agents` left-panel Agent View."""
+    """Boot background Claude agent sessions and optionally open `claude agents` left-panel Agent View."""
     cfg = load_society_config(paths)
     active = enabled_agents(cfg)
     selected = [a for a in (agents or list(active.keys())) if a in active]
@@ -62,20 +71,28 @@ def launch_claude_agent_view(
             )
 
     view_cmd = ["claude", "agents"] if all_projects else ["claude", "agents", "--cwd", str(paths.root)]
-    plan = {
+    plan: dict[str, Any] = {
         "claude_installed": bool(claude_bin),
         "selected_agents": selected,
+        "boot_only": boot_only,
         "boot_commands": boot_cmds,
-        "view_command": view_cmd,
+        "view_command": None if boot_only else view_cmd,
         "claude_agent_view_settings": claude_settings_path,
     }
     if dry_run or not claude_bin:
         return plan
 
+    clean_env = _clean_claude_env()
+    boot_results: list[dict[str, Any]] = []
     for item in boot_cmds:
-        subprocess.run(item["cmd"], cwd=item["cwd"], check=False)
+        proc_b = subprocess.run(item["cmd"], cwd=item["cwd"], env=clean_env, check=False)
+        boot_results.append({"agent": item["agent"], "returncode": proc_b.returncode})
+    plan["boot_results"] = boot_results
 
-    proc = subprocess.run(view_cmd, cwd=str(paths.root))
+    if boot_only:
+        return plan
+
+    proc = subprocess.run(view_cmd, cwd=str(paths.root), env=clean_env)
     plan["exit_code"] = proc.returncode
     return plan
 
@@ -127,7 +144,7 @@ def _launch_selected_cli(paths: SocietyPaths, agent: str, cli_choice: str) -> No
         shell = shutil.which("bash") or shutil.which("sh") or "/bin/sh"
         subprocess.run([shell], cwd=str(ws))
         return
-    subprocess.run(cmd_map[cli_choice], cwd=str(ws))
+    subprocess.run(cmd_map[cli_choice], cwd=str(ws), env=_clean_claude_env())
 
 
 def run_terminal_panel(paths: SocietyPaths, default_cli: str = "auto") -> int:
@@ -221,7 +238,7 @@ def run_terminal_panel(paths: SocietyPaths, default_cli: str = "auto") -> int:
                 ag = action["agent"]
                 ws = paths.workspace_for(ag)
                 prompt = DEFAULT_BOOT_PROMPTS.get(ag, "Read ops/NOW.md and reply briefly when ready.")
-                subprocess.run(["claude", "--bg", "--name", ag, prompt], cwd=str(ws), check=False)
+                subprocess.run(["claude", "--bg", "--name", ag, prompt], cwd=str(ws), env=_clean_claude_env(), check=False)
                 status_msg = f"Started {ag} in Claude background mode (press 'v' for Agent View)."
             else:
                 status_msg = "claude CLI not found on PATH."

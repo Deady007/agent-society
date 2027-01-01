@@ -1,16 +1,16 @@
 # Agent Society
 
-Portable multi-agent harness with isolated **work vs personal** workspaces, persistent **SQLite FTS5 memory**, interactive **30-second setup**, **CLI-to-server handover prompts**, **Claude Left-Panel Agent View**, and a **universal terminal left-panel UI** across **Claude Code (`claude`)**, **OpenAI Codex CLI (`codex`)**, **Antigravity (`agy`)**, and **shared Linux server CLIs**.
+Portable multi-agent harness with isolated **work vs personal** workspaces, persistent **SQLite FTS5 memory**, first-run **6-question onboarding**, **CLI-to-server handover prompts**, **Claude Left-Panel Agent View**, and a **universal terminal left-panel UI** across **Claude Code (`claude`)**, **OpenAI Codex CLI (`codex`)**, **Antigravity (`agy`)**, and **shared Linux server CLIs**.
 
 ## 2-Step Quick Start
 
 ```bash
 git clone https://github.com/Deady007/agent-society.git
 cd agent-society
-./setup.sh            # 5 simple prompts (or `./setup.sh --quick --enable-agent-view`)
+./setup.sh            # 6 quick questions (or `./setup.sh --quick --enable-agent-view`)
 ```
 
-Then launch the **left panel**:
+Then open the **left panel**:
 
 ```bash
 # Option A: Native Claude Code Left-Panel Agent View (boots agents + opens `claude agents`)
@@ -20,7 +20,28 @@ Then launch the **left panel**:
 ./bin/society panel
 ```
 
-Or open `claude` right inside the cloned folder — `.claude/settings.json` and `.claude/agents/*.md` are pre-wired so onboarding and all 6 subagents work immediately!
+Or run `claude` straight inside the cloned folder — hooks, subagents, and onboarding prompt immediately!
+
+## For AI Assistants Setting Up This Repo (`Claude`, `Codex`, `Antigravity`)
+
+- Everything works cleanly with Python **3.11+ stdlib only** (`zero pip install`).
+- Claude hooks (`hookSpecificOutput.additionalContext`), Antigravity hooks (`injectSteps`), `worktree.bgIsolation: "none"`, and `.claude/agents/*.md` are already built and verified — **do not patch hooks or create scratchpad temp files**.
+- When `config/society.json` is missing or `"onboarded": false`, immediately ask the **6 numbered questions** in [ONBOARDING_INTERVIEW.md](prompts/ONBOARDING_INTERVIEW.md), then run:
+
+```bash
+./bin/society init --non-interactive \
+  --name "<Name>" \
+  --style "<Style>" \
+  --work-summary "<Role>" \
+  --work-tasks "<Task 1, Task 2>" \
+  --personal-goals "<Goal 1, Goal 2>" \
+  --confidential "<Private names>" \
+  --enable-agent-view
+./bin/society doctor
+./bin/society view --boot-only
+```
+
+- Tell the user to open **`claude agents --cwd .`** (or plain **`claude`** if `--enable-agent-view` was set) for the Left Panel, or **`./bin/society panel`** on any shell.
 
 ## The 6 Isolated Agents
 
@@ -59,11 +80,11 @@ export AGENT_SOCIETY_HOME="$HOME/.agent-society"
 
 | Command | Purpose |
 | :--- | :--- |
-| `./setup.sh` | Fast interactive setup (`--quick`, `--server`, `--enable-agent-view`) |
-| `./bin/society view` | Boot background agents and open Claude Code Agent View (`claude agents`) |
+| `./setup.sh` | Fast interactive setup (`--quick`, `--force`, `--server`, `--enable-agent-view`) |
+| `./bin/society view` | Boot background agents and open Claude Code Agent View (`--boot-only` for scripts) |
 | `./bin/society panel` | Open 2-pane terminal left-panel switcher (`--snapshot` for text preview) |
 | `./bin/society run --agent <name> --cli <auto\|claude\|codex\|agy>` | Open one agent directly |
-| `./bin/society init` | Scriptable non-interactive onboarding (`--non-interactive`) |
+| `./bin/society init` | Scriptable onboarding (`--non-interactive`) |
 | `./bin/society handover-prompt` | Print the universal CLI-to-server handover prompt |
 | `./bin/society import-handover <file>` | Import handover JSON/Markdown (`--allow-redaction` scrubs tokens) |
 | `./bin/society adapters` | Regenerate Claude, Codex, and Antigravity configs |

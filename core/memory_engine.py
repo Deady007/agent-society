@@ -284,16 +284,20 @@ def search_memory(
 
 def _onboarding_message(paths: SocietyPaths) -> str:
     return (
-        "[Onboarding Required — No User Context Configured Yet]\n"
-        f"Society config `{paths.society_config}` is missing or not yet onboarded.\n"
-        "Ask the user these 4 short numbered questions in plain text, then save directly with "
-        "`./bin/society init --non-interactive ...` (or tell them to run `./setup.sh`):\n"
-        "1. Name, reply style (default: short bullets), and timezone.\n"
-        "2. Work role & top 1-2 current work tasks (optional).\n"
+        "[Onboarding Required — Ready for First-Time Setup]\n"
+        "Hooks, subagents (`.claude/agents/*.md`), and `worktree.bgIsolation='none'` are ALREADY configured. "
+        "Do NOT inspect tests or patch hooks; immediately ask the user these 6 short numbered questions:\n"
+        "1. Display name & reply style (default: short plain bullets).\n"
+        "2. Work role & top 1-2 current work tasks for `atlas` (optional).\n"
         "3. Personal goals across career (`scout`), finance (`penny`), learning (`nirvana`), or content (`studio`) (optional).\n"
-        "4. Private employer/client names to keep out of public repos + whether to enable Claude Agent View left-panel (`--enable-agent-view`).\n"
-        f"Full interview template: `{paths.prompts_dir / 'ONBOARDING_INTERVIEW.md'}`\n"
-        f"Migrating from another CLI? Share `{paths.prompts_dir / 'CLI_HANDOVER_PROMPT.md'}`."
+        "4. Private employer or client names that must never appear in public repos (optional).\n"
+        "5. Enable Claude Left-Panel Agent View (`defaultToAgentsView=true` in `~/.claude/settings.json`)? (y/n, default y).\n"
+        "6. Is this a personal PC (`local`) or a multi-user shared server (`--server`)?\n\n"
+        "Once answered, run ONE command directly (no temp scratchpad files):\n"
+        "`./bin/society init --non-interactive --name \"...\" --style \"...\" --work-summary \"...\" "
+        "--work-tasks \"...\" --personal-goals \"...\" --confidential \"...\" --enable-agent-view`\n"
+        f"Then run `./bin/society doctor` and `./bin/society view --boot-only`.\n"
+        f"See `{paths.prompts_dir / 'ONBOARDING_INTERVIEW.md'}` or `{paths.prompts_dir / 'CLI_HANDOVER_PROMPT.md'}`."
     )
 
 
@@ -380,7 +384,13 @@ def handle_hook(
         if target_client == "antigravity" and int(payload.get("invocationNum") or 0) != 0:
             return {}
         if not cfg.get("onboarded", False):
-            return {}
+            return format_hook_context(
+                target_client,
+                "PreInvocation",
+                "[Setup Pending] Agent Society is not initialized yet. Do not debug or patch setup files; "
+                "ask the 6 onboarding questions from `CLAUDE.md` / `prompts/ONBOARDING_INTERVIEW.md` and run "
+                "`./bin/society init --non-interactive ...` (or guide the user to run `./setup.sh`).",
+            )
         raw_blob = str(payload.get("prompt") or payload.get("user_prompt") or payload.get("lastUserInput") or "")
         ur_matches = re.findall(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", raw_blob, flags=re.S)
         if ur_matches:

@@ -48,6 +48,15 @@ class AgentSocietyTests(unittest.TestCase):
         self.assertEqual(hook_out["hookEventName"], "SessionStart")
         self.assertIn("[Onboarding Required", hook_out["additionalContext"])
 
+        pending_prompt = handle_hook(
+            self.paths,
+            "PreInvocation",
+            {"cwd": str(self.root), "hook_event_name": "UserPromptSubmit", "prompt": "setup agent society now"},
+            client="claude",
+        )
+        self.assertEqual(pending_prompt["hookSpecificOutput"]["hookEventName"], "UserPromptSubmit")
+        self.assertIn("[Setup Pending]", pending_prompt["hookSpecificOutput"]["additionalContext"])
+
     def test_repo_root_claude_and_agent_view_configs(self) -> None:
         root_settings = json.loads((PACKAGE_ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
         self.assertEqual(root_settings["worktree"]["bgIsolation"], "none")
@@ -178,10 +187,14 @@ class AgentSocietyTests(unittest.TestCase):
         snap = render_panel_snapshot(self.paths)
         self.assertIn("atlas", snap)
         self.assertIn("bridge", snap)
-        plan = launch_claude_agent_view(self.paths, agents=["atlas", "scout"], dry_run=True)
+        plan = launch_claude_agent_view(self.paths, agents=["atlas", "scout"], boot_only=True, dry_run=True)
         self.assertEqual(plan["selected_agents"], ["atlas", "scout"])
+        self.assertTrue(plan["boot_only"])
+        self.assertIsNone(plan["view_command"])
         self.assertEqual(plan["boot_commands"][0]["cmd"][:4], ["claude", "--bg", "--name", "atlas"])
-        self.assertEqual(plan["view_command"], ["claude", "agents", "--cwd", str(self.paths.root)])
+
+        full_plan = launch_claude_agent_view(self.paths, agents=["atlas", "scout"], dry_run=True)
+        self.assertEqual(full_plan["view_command"], ["claude", "agents", "--cwd", str(self.paths.root)])
 
     def test_handover_import_redacts_secrets_and_supports_markdown_fallback(self) -> None:
         raw_with_secret = (

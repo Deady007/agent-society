@@ -81,6 +81,15 @@ def _cmd_init(args: argparse.Namespace) -> int:
 
 def _cmd_setup(args: argparse.Namespace) -> int:
     paths = resolve_paths(args.root)
+    if (
+        paths.society_config.is_file()
+        and not args.quick
+        and not args.force
+    ):
+        ans = input(f"Setup already exists at {paths.society_config}. Reset and overwrite workspaces/config? (y/N): ").strip().lower()
+        if ans not in {"y", "yes"}:
+            print("Setup cancelled. Run `./bin/society view` or `./bin/society panel` to use existing agents.")
+            return 0
     enable_av = bool(args.enable_agent_view)
     if args.quick:
         payload = _build_payload_from_args(args)
@@ -148,11 +157,12 @@ def _cmd_view(args: argparse.Namespace) -> int:
         paths,
         agents=agents,
         boot=not args.no_boot,
+        boot_only=args.boot_only,
         all_projects=args.all_projects,
         enable_default=args.enable_default,
         dry_run=args.dry_run,
     )
-    if args.dry_run or not res.get("claude_installed", False):
+    if args.dry_run or args.boot_only or not res.get("claude_installed", False):
         print(json.dumps(res, indent=2))
         return 0 if res.get("claude_installed", False) else 1
     return int(res.get("exit_code", 0))
@@ -241,7 +251,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
         )
         return 0
 
-    proc = subprocess.run(cmd_map[cli_choice], cwd=str(ws))
+    clean_env = dict(os.environ)
+    clean_env.pop("CLAUDECODE", None)
+    proc = subprocess.run(cmd_map[cli_choice], cwd=str(ws), env=clean_env)
     return proc.returncode
 
 
@@ -315,6 +327,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_setup = sub.add_parser("setup", help="Simple guided setup (or --quick with smart defaults)")
     p_setup.add_argument("--quick", action="store_true", help="Accept smart OS defaults with zero prompts")
+    p_setup.add_argument("--force", action="store_true", help="Overwrite existing config without prompting")
     _add_profile_flags(p_setup)
 
     p_onb = sub.add_parser("onboard", help="Run onboarding interview or print the interview prompt")
@@ -334,6 +347,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_view = sub.add_parser("view", aliases=["agent-view"], help="Boot agents and open Claude Code Left-Panel Agent View")
     p_view.add_argument("--agents", help="Comma-separated agent list (default: all enabled)")
     p_view.add_argument("--no-boot", action="store_true", help="Open claude agents without spawning background sessions")
+    p_view.add_argument("--boot-only", action="store_true", help="Boot background agents and exit without opening interactive TUI")
     p_view.add_argument("--all-projects", action="store_true", help="Show all Claude background projects, not only --cwd")
     p_view.add_argument("--enable-default", action="store_true", help="Set defaultToAgentsView=true in ~/.claude/settings.json")
     p_view.add_argument("--dry-run", action="store_true", help="Print commands without spawning claude")
