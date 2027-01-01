@@ -134,7 +134,13 @@ def _render_antigravity_hooks(paths: SocietyPaths) -> dict[str, Any]:
     }
 
 
-def _render_entrypoint_doc(paths: SocietyPaths, agent: str, meta: dict[str, Any], target_cli: str) -> str:
+def _render_entrypoint_doc(
+    paths: SocietyPaths,
+    agent: str,
+    meta: dict[str, Any],
+    target_cli: str,
+    cfg: dict[str, Any] | None = None,
+) -> str:
     scope = str(meta.get("scope") or "personal")
     title = str(meta.get("title") or agent.title())
     mem_scope = "work" if scope == "work" else "personal"
@@ -145,6 +151,11 @@ def _render_entrypoint_doc(paths: SocietyPaths, agent: str, meta: dict[str, Any]
         if scope == "work"
         else "Personal isolation active: NEVER read or store private work credentials, client names, or work-scoped memory here."
     )
+    refs = paths.referenced_repos_for(agent, cfg)
+    ref_block = ""
+    if refs:
+        ref_lines = "\n".join(f"- `{r.name}` (`{r}`)" for r in refs)
+        ref_block = f"\n\nReferenced repositories (indexed under `{agent}` scope):\n{ref_lines}\n"
     return f"""# {title} ({target_cli} Adapter)
 
 Read these canonical files before acting:
@@ -160,14 +171,23 @@ python3 {cli_script} --root {root_arg} index --scope {mem_scope}
 ```
 
 Isolation rule:
-- {isolation_note}
+- {isolation_note}{ref_block}
 """
 
 
-def _render_antigravity_agent_md(paths: SocietyPaths, agent: str, meta: dict[str, Any]) -> str:
+def _render_antigravity_agent_md(
+    paths: SocietyPaths,
+    agent: str,
+    meta: dict[str, Any],
+    cfg: dict[str, Any] | None = None,
+) -> str:
     title = str(meta.get("title") or agent.title())
     role = str(meta.get("role_summary") or "Specialized workspace agent.")
-    ws = paths.workspace_for(agent)
+    ws = paths.workspace_for(agent, cfg)
+    refs = paths.referenced_repos_for(agent, cfg)
+    ref_line = ""
+    if refs:
+        ref_line = "\n4. Referenced repositories: " + ", ".join(f"`{r}`" for r in refs) + "."
     return f"""---
 name: {agent}
 description: {role}
@@ -175,20 +195,78 @@ mainAgent: true
 subagent: true
 model: inherit
 ---
+# managed-by: agent-society
 
 You are **{title}**.
 
-1. Read `{ws / 'GUIDE.md'}` and `{paths.rules_file}` first.
+1. Read `{ws / 'GUIDE.md'}` (or `{ws / 'GEMINI.md'}`) and `{paths.rules_file}` first.
 2. Check `{ws / 'ops' / 'NOW.md'}` before starting any task.
-3. Respect the workspace's work-vs-personal isolation boundary at all times.
+3. Respect the workspace's work-vs-personal isolation boundary at all times.{ref_line}
 """
 
 
-def _render_claude_subagent_md(paths: SocietyPaths, agent: str, meta: dict[str, Any]) -> str:
+def install_antigravity_bindings(
+    paths: SocietyPaths,
+    cfg: dict[str, Any],
+    user_home: Path | None = None,
+    force: bool = False,
+) -> dict[str, Any]:
+    """Install agent.md definitions and plugin hooks into ~/.gemini/config safely without overwriting custom setups."""
+    home = (user_home or Path.home()).expanduser().resolve()
+    gemini_cfg = home / ".gemini" / "config"
+    agents_dir = gemini_cfg / "agents"
+    agents_dir.mkdir(parents=True, exist_ok=True)
+
+    installed_agents: list[str] = []
+    skipped_unmanaged: list[str] = []
+    for agent, meta in enabled_agents(cfg).items():
+        target = agents_dir / agent / "agent.md"
+        if target.is_file() and not force:
+            existing = target.read_text(encoding="utf-8", errors="ignore")
+            if "managed-by: agent-society" not in existing:
+                skipped_unmanaged.append(agent)
+                continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(_render_antigravity_agent_md(paths, agent, meta, cfg), encoding="utf-8")
+        installed_agents.append(agent)
+
+    plugins_dir = gemini_cfg / "plugins"
+    existing_pm = plugins_dir / "personal-memory"
+    plugin_target = plugins_dir / "agent-society"
+    plugin_installed = False
+    if force or not existing_pm.is_dir():
+        plugin_target.mkdir(parents=True, exist_ok=True)
+        (plugin_target / "plugin.json").write_text(
+            json.dumps(
+                {
+                    "name": "agent-society",
+                    "version": "1.0.0",
+                    "description": "Portable FTS5 memory, onboarding, and isolation hooks for Agent Society.",
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        (plugin_target / "hooks.json").write_text(
+            json.dumps(_render_antigravity_hooks(paths), indent=2) + "\n",
+            encoding="utf-8",
+        )
+        plugin_installed = True
+
+    return {
+        "gemini_config": str(gemini_cfg),
+        "installed_agents": installed_agents,
+        "skipped_unmanaged_agents": skipped_unmanaged,
+        "plugin_installed": plugin_installed,
+    }
+
+
+def _render_claude_subagent_md(paths: SocietyPaths, agent: str, meta: dict[str, Any], cfg: dict[str, Any] | None = None) -> str:
     title = str(meta.get("title") or agent.title())
     role = str(meta.get("role_summary") or "Specialized workspace agent.")
     scope = str(meta.get("scope") or "personal")
-    ws = paths.workspace_for(agent)
+    ws = paths.workspace_for(agent, cfg)
     mem_scope = "work" if scope == "work" else "personal"
     boundary = (
         "Work-scoped agent: may read work memory (`work-projects.md`) and `workspaces/atlas/`."
@@ -347,6 +425,8 @@ def sync_adapters(
     paths: SocietyPaths,
     inherit_skills: bool = True,
     user_home: Path | None = None,
+    install_agy: bool = False,
+    force_agy: bool = False,
 ) -> list[dict[str, Any]]:
     """Generate and validate adapters and skills across root and all enabled workspaces."""
     cfg = load_society_config(paths)
@@ -385,7 +465,7 @@ def sync_adapters(
 
     results: list[dict[str, Any]] = []
     for agent, meta in enabled_agents(cfg).items():
-        ws = paths.workspace_for(agent)
+        ws = paths.workspace_for(agent, cfg)
         ws.mkdir(parents=True, exist_ok=True)
         (ws / "ops").mkdir(parents=True, exist_ok=True)
         gi_changed = ensure_gitignore(ws)
@@ -393,8 +473,8 @@ def sync_adapters(
         scope = str(meta.get("scope") or "personal")
         servers = {**personal_servers, **work_servers} if scope == "work" else dict(personal_servers)
 
-        (ws / "CLAUDE.md").write_text(_render_entrypoint_doc(paths, agent, meta, "Claude Code"), encoding="utf-8")
-        (ws / "AGENTS.md").write_text(_render_entrypoint_doc(paths, agent, meta, "Codex / Server CLI"), encoding="utf-8")
+        (ws / "CLAUDE.md").write_text(_render_entrypoint_doc(paths, agent, meta, "Claude Code", cfg), encoding="utf-8")
+        (ws / "AGENTS.md").write_text(_render_entrypoint_doc(paths, agent, meta, "Codex / Server CLI", cfg), encoding="utf-8")
 
         claude_dir = ws / ".claude"
         claude_dir.mkdir(exist_ok=True)
@@ -412,11 +492,11 @@ def sync_adapters(
 
         ag_agent_dir = paths.antigravity_agents_dir / agent
         ag_agent_dir.mkdir(parents=True, exist_ok=True)
-        (ag_agent_dir / "agent.md").write_text(_render_antigravity_agent_md(paths, agent, meta), encoding="utf-8")
+        (ag_agent_dir / "agent.md").write_text(_render_antigravity_agent_md(paths, agent, meta, cfg), encoding="utf-8")
 
         if paths.root.resolve() != paths.package_root.resolve():
             (root_agents_dir / f"{agent}.md").write_text(
-                _render_claude_subagent_md(paths, agent, meta),
+                _render_claude_subagent_md(paths, agent, meta, cfg),
                 encoding="utf-8",
             )
 
@@ -426,9 +506,14 @@ def sync_adapters(
             {
                 "agent": agent,
                 "scope": scope,
+                "workspace": str(ws),
+                "referenced_repos": [str(r) for r in paths.referenced_repos_for(agent, cfg)],
                 "mcp_servers": sorted(servers.keys()),
                 "skills": skills_installed,
                 "gitignore_updated": gi_changed,
             }
         )
+
+    if install_agy:
+        install_antigravity_bindings(paths, cfg, user_home=user_home, force=force_agy)
     return results

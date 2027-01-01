@@ -67,7 +67,7 @@ def sync_branches(paths: SocietyPaths, repo_dir: Path, push: bool = False) -> di
     cfg = load_society_config(paths)
     results: list[dict[str, Any]] = []
     for agent in enabled_agents(cfg):
-        ws = paths.workspace_for(agent)
+        ws = paths.workspace_for(agent, cfg)
         if not ws.is_dir():
             continue
         branch_check = _run_git(repo_dir, "rev-parse", "--verify", agent, check=False)

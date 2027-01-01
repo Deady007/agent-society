@@ -287,6 +287,9 @@ def hydrate_society(
     force: bool = False,
     inherit_skills: bool = True,
     user_home: Path | None = None,
+    link_existing: bool = False,
+    primary_cli: str = "auto",
+    install_agy: bool | None = None,
 ) -> dict[str, Any]:
     """Apply onboarding/handover context to config, workspaces, adapters, and FTS5 index."""
     existing_cfg = load_society_config(paths)
@@ -320,12 +323,22 @@ def hydrate_society(
         cfg["environment"]["mode"] = str(env_in["mode"])
     if env_in.get("preferred_clis"):
         cfg["environment"]["preferred_clis"] = [str(c) for c in env_in["preferred_clis"]]
+    eff_primary = primary_cli if primary_cli != "auto" else str(env_in.get("primary_cli") or "auto")
+    if eff_primary != "auto":
+        cfg["environment"]["primary_cli"] = eff_primary
 
     enabled_list = handover.get("enabled_agents")
     if isinstance(enabled_list, list) and enabled_list:
         wanted = {str(a).strip().lower() for a in enabled_list}
         for name, meta in cfg["agents"].items():
             meta["enabled"] = name in wanted
+
+    eff_home = user_home or claude_user_home
+    if link_existing or bool(handover.get("link_existing", False)):
+        disc = discover_cli_context(user_home=eff_home, cwd=paths.root)
+        for ag_name, sib_path in (disc.get("existing_workspaces") or {}).items():
+            if ag_name in cfg["agents"] and not cfg["agents"][ag_name].get("workspace_path"):
+                cfg["agents"][ag_name]["workspace_path"] = sib_path
 
     save_society_config(paths, cfg)
 
@@ -381,26 +394,42 @@ def hydrate_society(
     for agent, meta in cfg["agents"].items():
         if not meta.get("enabled", True):
             continue
-        ws = paths.workspace_for(agent)
+        ws = paths.workspace_for(agent, cfg)
+        is_external_link = ws.resolve() != (paths.workspaces_dir / agent).resolve()
         (ws / "ops").mkdir(parents=True, exist_ok=True)
         guide_text = redact(_render_agent_guide(agent, meta, cfg))
-        (ws / "GUIDE.md").write_text(guide_text, encoding="utf-8")
-        (ws / "GEMINI.md").write_text(guide_text, encoding="utf-8")
-        (ws / "Hub.md").write_text(
-            f"# {meta.get('title', agent.title())}\n\n- [GUIDE.md](GUIDE.md)\n- [ops/NOW.md](ops/NOW.md)\n",
-            encoding="utf-8",
-        )
-        (ws / "ops" / "NOW.md").write_text(
-            redact(_render_agent_now(agent, meta, handover, routed_goals, unrouted_goals)),
-            encoding="utf-8",
-        )
-        (ws / "ops" / "context-hub.md").write_text(
-            f"# {agent.title()} Context Hub\n\nManaged by Agent Society (`{paths.root}`).\n",
-            encoding="utf-8",
-        )
+        if not is_external_link or not (ws / "GUIDE.md").is_file():
+            (ws / "GUIDE.md").write_text(guide_text, encoding="utf-8")
+        if not is_external_link or not (ws / "GEMINI.md").is_file():
+            (ws / "GEMINI.md").write_text(guide_text, encoding="utf-8")
+        if not is_external_link or not (ws / "Hub.md").is_file():
+            (ws / "Hub.md").write_text(
+                f"# {meta.get('title', agent.title())}\n\n- [GUIDE.md](GUIDE.md)\n- [ops/NOW.md](ops/NOW.md)\n",
+                encoding="utf-8",
+            )
+        if not is_external_link or not (ws / "ops" / "NOW.md").is_file():
+            (ws / "ops" / "NOW.md").write_text(
+                redact(_render_agent_now(agent, meta, handover, routed_goals, unrouted_goals)),
+                encoding="utf-8",
+            )
+        if not is_external_link or not (ws / "ops" / "context-hub.md").is_file():
+            (ws / "ops" / "context-hub.md").write_text(
+                f"# {agent.title()} Context Hub\n\nManaged by Agent Society (`{paths.root}`).\n",
+                encoding="utf-8",
+            )
 
+    should_install_agy = (
+        install_agy
+        if install_agy is not None
+        else (eff_primary in {"agy", "antigravity"} or (eff_home is not None and (eff_home / ".gemini").is_dir()))
+    )
     adapter_summary = (
-        sync_adapters(paths, inherit_skills=inherit_skills, user_home=user_home or claude_user_home)
+        sync_adapters(
+            paths,
+            inherit_skills=inherit_skills,
+            user_home=eff_home,
+            install_agy=should_install_agy,
+        )
         if sync_adapters_flag
         else []
     )

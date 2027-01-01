@@ -33,28 +33,31 @@ Ask across clean compact options:
    - (User can type custom `Role; Task 1; Task 2` via `Other`)
 3. **Personal Focus Areas (`scout`, `penny`, `nirvana`, `studio` — multi-select enabled):**
    - Pre-check / offer detected goals (`Use detected: <goals> (Recommended)` if found) alongside domain presets (`Career / Job Search`, `Personal Finance`, `Research & Study`, `Creator / Content`, `Skip`).
-4. **Global Claude Agent View & Privacy:**
-   - Option 1: `Keep global ~/.claude/settings.json unchanged (Recommended — use ./bin/society view here)`
-   - Option 2: `Enable Agent View globally for all Claude projects`
-   - (Plus optional follow-up if `suggested.confidentiality_rules` is empty: ask if any company/client names should be masked, with `Default rule only (Recommended)` vs `Type names in Other`).
+4. **CLI Setup, Linked Repos & Privacy:**
+   - If `existing_workspaces` were found (e.g. `~/atlas`), offer `Link existing sibling repos directly (--link-existing) (Recommended)` vs `Create fresh blank workspaces under workspaces/`.
+   - In **Claude Code**, keep global `~/.claude/settings.json` unchanged by default (`Keep global settings unchanged (Recommended)` vs `Enable Agent View globally`).
+   - In **Antigravity (`agy`)**, pass `--cli agy` so `~/.gemini/config/agents` and native hooks wire up automatically.
+   - If `suggested.confidentiality_rules` is empty, offer `Default rule only (Recommended)` vs `Type private company/client names in Other`.
 
-## Step 3: Save, Verify, and Offer Left Panel
+## Step 3: Save, Verify, and Launch CLI-Appropriate View
 
 Convert user answers cleanly (joining multiple custom items with `;`) and run ONE command (never creating temp scratchpad files; only pass `--force` if reconfiguring an already-set-up repo with user consent):
 
 ```bash
 ./bin/society init --non-interactive \
+  --cli <auto|agy|claude|codex> \
   --name "<Name>" \
   --style "<Style>" \
   --work-summary "<Role>" \
   --work-tasks "<Tasks joined with ;>" \
   --personal-goals "<Goals joined with ;>" \
   --confidential "<Names joined with ;>"
-  # Add --enable-agent-view ONLY if user chose global Agent View
+  # Add --link-existing if linking existing sibling repos; add --enable-agent-view ONLY if user chose global Claude Agent View
 ./bin/society doctor
-./bin/society view --boot-only
 ```
 
 Then tell the user:
-- Run **`./bin/society view`** (or `claude agents --cwd .`) to open the Claude Left Panel.
-- Or run **`./bin/society panel`** on any shell/Codex/SSH terminal.
+- **Antigravity (`agy`):** Run **`./bin/society view --cli agy`** (`agy agentview`) or **`agy --hub`**.
+- **Claude Code:** Run **`./bin/society view --boot-only`** then **`./bin/society view`** (`--split` with `tmux`).
+- **Codex / SSH / Any Shell:** Run **`./bin/society panel`** or **`./bin/society hub`**.
+- Link extra code/doc repos anytime with **`./bin/society link --agent <name> --repo <path>`**.

@@ -28,7 +28,7 @@ from core.handover import (  # noqa: E402
 )
 from core.hub import serve_hub  # noqa: E402
 from core.memory_engine import allowed_scopes_for_agent, connect_db, handle_hook, search_memory, sync_index  # noqa: E402
-from core.panel import launch_claude_agent_view, render_panel_snapshot, run_terminal_panel  # noqa: E402
+from core.panel import detect_runtime_cli, launch_claude_agent_view, render_panel_snapshot, run_terminal_panel  # noqa: E402
 from core.paths import load_society_config, resolve_paths  # noqa: E402
 from core.secret_guard import scan_tree_for_secrets  # noqa: E402
 from core.sync_git import sync_branches  # noqa: E402
@@ -92,6 +92,34 @@ def _confirm_overwrite_if_needed(paths: Any, force: bool, interactive_prompt: bo
     return True, True
 
 
+def _resolve_install_agy(args: argparse.Namespace) -> bool | None:
+    if getattr(args, "install_agy", False):
+        return True
+    if getattr(args, "no_install_agy", False):
+        return False
+    return None
+
+
+def _run_hydrate(
+    paths: Any,
+    args: argparse.Namespace,
+    payload: dict[str, Any],
+    *,
+    enable_av: bool,
+    force: bool,
+) -> dict[str, Any]:
+    return hydrate_society(
+        paths,
+        payload,
+        enable_claude_agent_view=enable_av,
+        force=force,
+        inherit_skills=not getattr(args, "no_inherit_skills", False),
+        link_existing=bool(getattr(args, "link_existing", False)),
+        primary_cli=getattr(args, "cli", "auto") or "auto",
+        install_agy=_resolve_install_agy(args),
+    )
+
+
 def _cmd_init(args: argparse.Namespace) -> int:
     paths = resolve_paths(args.root)
     ok, eff_force = _confirm_overwrite_if_needed(
@@ -110,13 +138,7 @@ def _cmd_init(args: argparse.Namespace) -> int:
         if args.server:
             payload["environment"]["mode"] = "server"
 
-    res = hydrate_society(
-        paths,
-        payload,
-        enable_claude_agent_view=enable_av,
-        force=eff_force,
-        inherit_skills=not getattr(args, "no_inherit_skills", False),
-    )
+    res = _run_hydrate(paths, args, payload, enable_av=enable_av, force=eff_force)
     print(json.dumps(res, indent=2))
     return 0
 
@@ -139,20 +161,15 @@ def _cmd_setup(args: argparse.Namespace) -> int:
         if args.server:
             payload["environment"]["mode"] = "server"
 
-    res = hydrate_society(
-        paths,
-        payload,
-        enable_claude_agent_view=enable_av,
-        force=eff_force,
-        inherit_skills=not getattr(args, "no_inherit_skills", False),
-    )
+    res = _run_hydrate(paths, args, payload, enable_av=enable_av, force=eff_force)
     print("\nSetup complete!")
     print(json.dumps(res, indent=2))
     if not args.quick:
         print("\nNext steps:")
-        print("  - Claude Agent View (press Space for side peek): ./bin/society view")
-        print("  - Permanent side-by-side split view (tmux):    ./bin/society view --split")
-        print("  - Universal terminal left panel:                 ./bin/society panel")
+        print("  - CLI-adaptive Agent View (agy / claude / panel): ./bin/society view")
+        print("  - Antigravity native Agent View / Web Hub:       ./bin/society view --cli agy  |  agy --hub")
+        print("  - Permanent tmux split view (Claude):            ./bin/society view --split")
+        print("  - Link an extra repo to an agent:                ./bin/society link --agent atlas --repo <path>")
     return 0
 
 
@@ -166,13 +183,7 @@ def _cmd_onboard(args: argparse.Namespace) -> int:
     if not ok:
         return 0
     payload, enable_av = interactive_interview()
-    res = hydrate_society(
-        paths,
-        payload,
-        enable_claude_agent_view=enable_av,
-        force=eff_force,
-        inherit_skills=not getattr(args, "no_inherit_skills", False),
-    )
+    res = _run_hydrate(paths, args, payload, enable_av=enable_av, force=eff_force)
     print(json.dumps(res, indent=2))
     return 0
 
@@ -191,13 +202,7 @@ def _cmd_import_handover(args: argparse.Namespace) -> int:
         return 0
     raw = sys.stdin.read() if args.file == "-" else Path(args.file).expanduser().read_text(encoding="utf-8")
     parsed, secret_hits = parse_handover_bundle(raw, allow_redaction=args.allow_redaction)
-    res = hydrate_society(
-        paths,
-        parsed,
-        enable_claude_agent_view=args.enable_agent_view,
-        force=eff_force,
-        inherit_skills=not getattr(args, "no_inherit_skills", False),
-    )
+    res = _run_hydrate(paths, args, parsed, enable_av=bool(args.enable_agent_view), force=eff_force)
     res["redacted_secret_types"] = secret_hits
     print(json.dumps(res, indent=2))
     return 0
@@ -205,7 +210,16 @@ def _cmd_import_handover(args: argparse.Namespace) -> int:
 
 def _cmd_adapters(args: argparse.Namespace) -> int:
     paths = resolve_paths(args.root)
-    summary = sync_adapters(paths, inherit_skills=not getattr(args, "no_inherit_skills", False))
+    cfg = load_society_config(paths)
+    want_agy = _resolve_install_agy(args)
+    if want_agy is None:
+        want_agy = str((cfg.get("environment") or {}).get("primary_cli") or "").lower() in {"agy", "antigravity"}
+    summary = sync_adapters(
+        paths,
+        inherit_skills=not getattr(args, "no_inherit_skills", False),
+        install_agy=want_agy,
+        force_agy=bool(getattr(args, "force", False)),
+    )
     out: dict[str, Any] = {"root": str(paths.root), "synced": summary}
     if args.enable_agent_view:
         out["claude_agent_view_settings"] = str(configure_claude_agent_view(enabled=True))
@@ -217,6 +231,9 @@ def _cmd_adapters(args: argparse.Namespace) -> int:
 
 def _cmd_view(args: argparse.Namespace) -> int:
     paths = resolve_paths(args.root)
+    if args.cli == "hub":
+        serve_hub(paths)
+        return 0
     agents = [a.strip() for a in args.agents.split(",") if a.strip()] if args.agents else None
     res = launch_claude_agent_view(
         paths,
@@ -227,13 +244,20 @@ def _cmd_view(args: argparse.Namespace) -> int:
         clean=args.clean,
         split=args.split,
         focus=args.focus,
+        cli=args.cli,
         all_projects=args.all_projects,
         enable_default=args.enable_default,
         dry_run=args.dry_run,
     )
-    if args.dry_run or args.boot_only or not res.get("claude_installed", False):
+    active_cli = res.get("cli", "claude")
+    cli_ok = (
+        bool(res.get("agy_installed", False))
+        if active_cli == "agy"
+        else (bool(res.get("claude_installed", False)) if active_cli == "claude" else True)
+    )
+    if args.dry_run or args.boot_only or not cli_ok:
         print(json.dumps(res, indent=2))
-        return 0 if res.get("claude_installed", False) else 1
+        return 0 if (cli_ok or args.dry_run) else 1
     return int(res.get("exit_code", 0))
 
 
@@ -293,7 +317,7 @@ def _cmd_hook(args: argparse.Namespace) -> int:
 def _cmd_run(args: argparse.Namespace) -> int:
     paths = resolve_paths(args.root)
     cfg = load_society_config(paths)
-    ws = paths.workspace_for(args.agent)
+    ws = paths.workspace_for(args.agent, cfg)
     if not paths.society_config.is_file() or not bool(cfg.get("onboarded", False)) or not ws.is_dir():
         raise FileNotFoundError(
             f"Workspace for '{args.agent}' is not set up yet (expected {ws}). Run `./setup.sh` or `./bin/society init` first."
@@ -301,10 +325,14 @@ def _cmd_run(args: argparse.Namespace) -> int:
 
     cli_choice = args.cli
     if cli_choice == "auto":
-        for cand in ("claude", "codex", "agy", "gemini"):
-            if shutil.which(cand):
-                cli_choice = cand
-                break
+        detected = detect_runtime_cli(cfg, "auto")
+        if detected in ("agy", "claude", "codex", "gemini") and shutil.which(detected):
+            cli_choice = detected
+        else:
+            for cand in ("agy", "claude", "codex", "gemini"):
+                if shutil.which(cand):
+                    cli_choice = cand
+                    break
 
     cmd_map = {
         "claude": ["claude"],
@@ -340,11 +368,21 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     issues: list[str] = []
     checked_files = 0
     skills_per_agent: dict[str, list[str]] = {}
+    linked_workspaces: dict[str, str] = {}
+    referenced_repos: dict[str, list[str]] = {}
 
     for agent, meta in (cfg.get("agents") or {}).items():
         if not isinstance(meta, dict) or not meta.get("enabled", True):
             continue
-        ws = paths.workspace_for(agent)
+        ws = paths.workspace_for(agent, cfg)
+        if meta.get("workspace_path"):
+            linked_workspaces[agent] = str(ws)
+        refs = [str(p) for p in paths.referenced_repos_for(agent, cfg)]
+        if refs:
+            referenced_repos[agent] = refs
+            for rp in refs:
+                if not Path(rp).is_dir():
+                    issues.append(f"Missing referenced repo for {agent}: {rp}")
         for req in ("CLAUDE.md", "AGENTS.md", ".claude/settings.json", ".mcp.json", ".codex/config.toml"):
             target = ws / req
             if not target.is_file():
@@ -371,7 +409,10 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
         "ok": len(issues) == 0 and len(secret_findings) == 0,
         "onboarded": bool(cfg.get("onboarded", False)),
         "root": str(paths.root),
+        "primary_cli": detect_runtime_cli(cfg, "auto"),
         "checked_adapter_files": checked_files,
+        "linked_workspaces": linked_workspaces,
+        "referenced_repos": referenced_repos,
         "skills_per_agent": skills_per_agent,
         "detected_clis": [c for c in ("agy", "claude", "codex", "gemini") if shutil.which(c)],
         "issues": issues,
@@ -379,6 +420,132 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
     }
     print(json.dumps(report, indent=2))
     return 0 if report["ok"] else 1
+
+
+def _save_and_refresh_links(paths: Any, cfg: dict[str, Any], *, no_inherit_skills: bool) -> tuple[dict[str, Any], dict[str, int]]:
+    """Persist society.json, re-sync CLI adapters, and incrementally update the FTS5 index."""
+    paths.society_config.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
+    sync_summary = sync_adapters(paths, inherit_skills=not no_inherit_skills)
+    con = connect_db(paths.db_path)
+    try:
+        idx_stats = sync_index(con, paths, cfg)
+    finally:
+        con.close()
+    return sync_summary, idx_stats
+
+
+def _cmd_link(args: argparse.Namespace) -> int:
+    paths = resolve_paths(args.root)
+    if not paths.society_config.is_file():
+        raise FileNotFoundError("Agent Society is not set up yet. Run `./setup.sh` or `./bin/society init` first.")
+    cfg = load_society_config(paths)
+    agents_cfg = cfg.setdefault("agents", {})
+
+    if args.list:
+        summary: dict[str, Any] = {}
+        for agent, meta in agents_cfg.items():
+            if args.agent and agent != args.agent:
+                continue
+            if not isinstance(meta, dict):
+                continue
+            summary[agent] = {
+                "workspace": str(paths.workspace_for(agent, cfg)),
+                "custom_workspace": bool(meta.get("workspace_path")),
+                "referenced_repos": [str(p) for p in paths.referenced_repos_for(agent, cfg)],
+            }
+        print(json.dumps({"root": str(paths.root), "links": summary}, indent=2))
+        return 0
+
+    if not args.agent or not args.repo:
+        raise ValueError("Provide `--agent <name> --repo <path>` (or pass `--list`).")
+    if args.agent not in agents_cfg or not isinstance(agents_cfg[args.agent], dict):
+        raise ValueError(f"Unknown agent '{args.agent}'. Valid agents: {', '.join(sorted(agents_cfg.keys()))}")
+
+    repo_path = Path(args.repo).expanduser().resolve()
+    if not repo_path.is_dir():
+        raise FileNotFoundError(f"Repository directory does not exist: {repo_path}")
+
+    meta = agents_cfg[args.agent]
+    if args.primary:
+        meta["workspace_path"] = str(repo_path)
+    else:
+        refs = [str(Path(r).expanduser().resolve()) for r in (meta.get("referenced_repos") or []) if str(r).strip()]
+        if str(repo_path) not in refs:
+            refs.append(str(repo_path))
+        meta["referenced_repos"] = refs
+
+    sync_summary, idx_stats = _save_and_refresh_links(
+        paths, cfg, no_inherit_skills=bool(getattr(args, "no_inherit_skills", False))
+    )
+    print(
+        json.dumps(
+            {
+                "agent": args.agent,
+                "mode": "primary" if args.primary else "referenced",
+                "workspace": str(paths.workspace_for(args.agent, cfg)),
+                "referenced_repos": [str(p) for p in paths.referenced_repos_for(args.agent, cfg)],
+                "synced": sync_summary,
+                "index": idx_stats,
+            },
+            indent=2,
+        )
+    )
+    return 0
+
+
+def _cmd_unlink(args: argparse.Namespace) -> int:
+    paths = resolve_paths(args.root)
+    if not paths.society_config.is_file():
+        raise FileNotFoundError("Agent Society is not set up yet. Run `./setup.sh` or `./bin/society init` first.")
+    cfg = load_society_config(paths)
+    agents_cfg = cfg.get("agents") or {}
+    if args.agent not in agents_cfg or not isinstance(agents_cfg[args.agent], dict):
+        raise ValueError(f"Unknown agent '{args.agent}'. Valid agents: {', '.join(sorted(agents_cfg.keys()))}")
+
+    meta = agents_cfg[args.agent]
+    removed: list[str] = []
+    target_str = ""
+
+    if args.repo:
+        target_str = str(Path(args.repo).expanduser().resolve())
+        if meta.get("workspace_path") and str(Path(str(meta["workspace_path"])).expanduser().resolve()) == target_str:
+            meta.pop("workspace_path", None)
+            removed.append("workspace_path")
+        old_refs = [str(r) for r in (meta.get("referenced_repos") or []) if str(r).strip()]
+        new_refs: list[str] = []
+        for r in old_refs:
+            if str(Path(r).expanduser().resolve()) == target_str:
+                removed.append("referenced_repos")
+            else:
+                new_refs.append(r)
+        if removed or len(new_refs) != len(old_refs):
+            meta["referenced_repos"] = new_refs
+    elif args.primary:
+        old_wp = meta.pop("workspace_path", None)
+        if old_wp:
+            target_str = str(old_wp)
+            removed.append("workspace_path")
+    else:
+        raise ValueError("Provide `--repo <path>` (or pass `--primary` to reset custom workspace_path).")
+
+    sync_summary, idx_stats = _save_and_refresh_links(
+        paths, cfg, no_inherit_skills=bool(getattr(args, "no_inherit_skills", False))
+    )
+    print(
+        json.dumps(
+            {
+                "agent": args.agent,
+                "unlinked": target_str,
+                "removed_from": removed,
+                "workspace": str(paths.workspace_for(args.agent, cfg)),
+                "referenced_repos": [str(p) for p in paths.referenced_repos_for(args.agent, cfg)],
+                "synced": sync_summary,
+                "index": idx_stats,
+            },
+            indent=2,
+        )
+    )
+    return 0
 
 
 def _cmd_sync_git(args: argparse.Namespace) -> int:
@@ -408,8 +575,29 @@ def _add_profile_flags(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--work-tasks", help="Active work tasks separated by ';'")
     ap.add_argument("--personal-goals", help="Personal goals separated by ';'")
     ap.add_argument("--confidential", help="Private company/client names separated by ';'")
+    ap.add_argument(
+        "--cli",
+        default="auto",
+        choices=["auto", "agy", "claude", "codex", "panel", "sh"],
+        help="Primary CLI target (auto-detected by default)",
+    )
     ap.add_argument("--clis", help="Comma-separated CLI names (e.g. claude,codex)")
     ap.add_argument("--agents", help="Comma-separated agent names")
+    ap.add_argument(
+        "--link-existing",
+        action="store_true",
+        help="Link detected sibling ~/<agent> repos cleanly instead of creating blank workspaces",
+    )
+    ap.add_argument(
+        "--install-agy",
+        action="store_true",
+        help="Install Antigravity global agents and hooks into ~/.gemini/config",
+    )
+    ap.add_argument(
+        "--no-install-agy",
+        action="store_true",
+        help="Skip installing Antigravity global bindings into ~/.gemini/config",
+    )
     ap.add_argument(
         "--enable-agent-view",
         action="store_true",
@@ -434,6 +622,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_onb = sub.add_parser("onboard", help="Run onboarding interview or print the interview prompt")
     p_onb.add_argument("--show-prompt", action="store_true")
+    p_onb.add_argument("--cli", default="auto", choices=["auto", "agy", "claude", "codex", "panel", "sh"])
+    p_onb.add_argument("--link-existing", action="store_true")
+    p_onb.add_argument("--install-agy", action="store_true")
+    p_onb.add_argument("--no-install-agy", action="store_true")
     p_onb.add_argument("--force", action="store_true", help="Overwrite existing setup")
     p_onb.add_argument("--no-inherit-skills", action="store_true")
 
@@ -442,6 +634,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_imp = sub.add_parser("import-handover", help="Import structured handover context from another CLI")
     p_imp.add_argument("file", help="Path to handover .md/.json file or '-' for stdin")
     p_imp.add_argument("--allow-redaction", action="store_true", help="Automatically redact secret tokens on import")
+    p_imp.add_argument("--cli", default="auto", choices=["auto", "agy", "claude", "codex", "panel", "sh"])
+    p_imp.add_argument("--link-existing", action="store_true")
+    p_imp.add_argument("--install-agy", action="store_true")
+    p_imp.add_argument("--no-install-agy", action="store_true")
     p_imp.add_argument("--enable-agent-view", action="store_true")
     p_imp.add_argument("--force", action="store_true", help="Overwrite existing setup")
     p_imp.add_argument("--no-inherit-skills", action="store_true")
@@ -449,15 +645,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_adp = sub.add_parser("adapters", help="Regenerate Claude, Codex, and Antigravity adapters")
     p_adp.add_argument("--enable-agent-view", action="store_true")
     p_adp.add_argument("--disable-agent-view", action="store_true")
+    p_adp.add_argument("--install-agy", action="store_true")
+    p_adp.add_argument("--no-install-agy", action="store_true")
+    p_adp.add_argument("--force", action="store_true")
     p_adp.add_argument("--no-inherit-skills", action="store_true")
 
-    p_view = sub.add_parser("view", aliases=["agent-view"], help="Boot agents once and open Claude Code Agent View")
+    p_view = sub.add_parser("view", aliases=["agent-view"], help="Open CLI-native Agent View (agy / claude / panel / hub)")
     p_view.add_argument("--agents", help="Comma-separated agent list (default: all enabled)")
+    p_view.add_argument("--cli", default="auto", choices=["auto", "agy", "claude", "codex", "panel", "hub", "sh"])
     p_view.add_argument("--no-boot", action="store_true", help="Open claude agents without spawning background sessions")
     p_view.add_argument("--boot-only", action="store_true", help="Boot background agents and exit without opening TUI")
     p_view.add_argument("--respawn", action="store_true", help="Force re-spawning agents even if already booted")
     p_view.add_argument("--clean", action="store_true", help="Remove old stopped/done background entries before launching")
-    p_view.add_argument("--split", action="store_true", help="Open persistent tmux split view: Agent View on left + live chat on right")
+    p_view.add_argument("--split", action="store_true", help="Open side-by-side split view (agy --hub or claude tmux)")
     p_view.add_argument("--focus", default="atlas", help="Right-pane agent when using --split (default: atlas)")
     p_view.add_argument("--all-projects", action="store_true", help="Show all Claude background projects, not only --cwd")
     p_view.add_argument(
@@ -465,7 +665,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Set defaultToAgentsView=true globally in ~/.claude/settings.json",
     )
-    p_view.add_argument("--dry-run", action="store_true", help="Print commands without spawning claude")
+    p_view.add_argument("--dry-run", action="store_true", help="Print commands without spawning child processes")
 
     p_panel = sub.add_parser("panel", help="Open universal terminal left-panel agent switcher (works on SSH/Codex/Claude)")
     p_panel.add_argument("--cli", default="auto", choices=["auto", "claude", "codex", "agy", "gemini", "sh"])
@@ -501,6 +701,19 @@ def build_parser() -> argparse.ArgumentParser:
     p_git.add_argument("--repo", required=True)
     p_git.add_argument("--push", action="store_true")
 
+    p_link = sub.add_parser("link", help="Link an existing workspace (--primary) or referenced repo to an agent")
+    p_link.add_argument("--agent", help="Target agent name (atlas, scout, penny, nirvana, studio, bridge)")
+    p_link.add_argument("--repo", help="Path to existing workspace or referenced repository")
+    p_link.add_argument("--primary", action="store_true", help="Use --repo as the agent's primary workspace directory")
+    p_link.add_argument("--list", action="store_true", help="List active workspaces and referenced repos")
+    p_link.add_argument("--no-inherit-skills", action="store_true")
+
+    p_unlink = sub.add_parser("unlink", help="Remove a linked workspace override or referenced repo from an agent")
+    p_unlink.add_argument("--agent", required=True, help="Target agent name")
+    p_unlink.add_argument("--repo", help="Repository path to unlink")
+    p_unlink.add_argument("--primary", action="store_true", help="Reset custom workspace_path back to workspaces/<agent>")
+    p_unlink.add_argument("--no-inherit-skills", action="store_true")
+
     return ap
 
 
@@ -528,6 +741,8 @@ def main(argv: list[str] | None = None) -> int:
         "doctor": _cmd_doctor,
         "discover": _cmd_discover,
         "sync-git": _cmd_sync_git,
+        "link": _cmd_link,
+        "unlink": _cmd_unlink,
     }
     try:
         return handlers[args.cmd](args)

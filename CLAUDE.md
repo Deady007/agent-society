@@ -1,6 +1,14 @@
 # Agent Society (Claude Code Root Guide)
 
-You are inside **Agent Society**, a 6-agent harness (`atlas`, `scout`, `penny`, `nirvana`, `studio`, `bridge`) with isolated work vs personal workspaces and SQLite FTS5 memory.
+You are inside **Agent Society**, a cross-CLI 6-agent harness (`atlas`, `scout`, `penny`, `nirvana`, `studio`, `bridge`) with isolated work vs personal workspaces, linked existing repos, and SQLite FTS5 memory across **Antigravity (`agy`)**, **Claude Code (`claude`)**, **Codex CLI (`codex`)**, and **POSIX shells**.
+
+## Repository Docs & Guides
+
+- [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) — 6-agent layout, work vs personal isolation, SQLite FTS5 memory
+- [docs/CLI_COMPATIBILITY.md](docs/CLI_COMPATIBILITY.md) — Feature matrix across `agy`, `claude`, `codex`, and servers
+- [docs/REFERENCED_REPOS.md](docs/REFERENCED_REPOS.md) — Linking existing workspaces (`--primary`) and `referenced_repos`
+- [docs/SKILLS_AND_MEMORY.md](docs/SKILLS_AND_MEMORY.md) — Auto-discovery noise filtering and safe skill inheritance
+- [GEMINI.md](GEMINI.md) · [AGENTS.md](AGENTS.md)
 
 ## Zero-Repair Rule (Everything Works Out of the Box)
 
@@ -26,18 +34,20 @@ When `config/society.json` is missing or `"onboarded": false` (or when the user 
      1) **Name & Reply Style** (defaults: detected name + `Short plain bullets, outcome-first`)
      2) **Work Focus & Active Tasks** (`atlas`)
      3) **Personal Goals & Private Names** (`scout` / `penny` / `nirvana` / `studio`, plus employer/client names to hide publicly)
-     4) **Global Claude Agent View Default** (`Keep global ~/.claude/settings.json untouched (Recommended)` vs `Enable Agent View globally for ALL projects`) & Host mode (`local` vs `--server`)
+     4) **Existing Workspaces & View Default** (if sibling `existing_workspaces` like `~/atlas` were detected, ask whether to link them directly via `--link-existing`; offer `Keep global ~/.claude/settings.json untouched (Recommended)` vs `Enable Agent View globally`)
 
 3. **Save & Boot Cleanly in One Shot (Never use temp scratchpad files):**
    Join multi-item answers with `;` so commas inside sentences stay intact:
    ```bash
    ./bin/society init --non-interactive \
+     --cli claude \
      --name "<Name>" \
      --style "<Style>" \
      --work-summary "<Role>" \
      --work-tasks "<Task 1; Task 2>" \
      --personal-goals "<Goal 1; Goal 2>" \
      --confidential "<Private name 1; Private name 2>"
+     # Add --link-existing if user wants detected ~/atlas/scout/... linked directly
      # Add --enable-agent-view ONLY if user picked global Agent View; add --server if shared server
 
    ./bin/society doctor
@@ -46,8 +56,8 @@ When `config/society.json` is missing or `"onboarded": false` (or when the user 
    Note: Rerunning `init` or `setup` protects existing task lists (`workspaces/*/ops/NOW.md`) unless `--force` is passed.
 
 Then tell the user:
-- Run **`./bin/society view`** (press **`Space`** on an agent for side peek/reply, **`Enter`** for full chat) OR **`./bin/society view --split`** (if `tmux` is installed) for a permanent side-by-side left sidebar + active right chat!
-- Or run **`./bin/society panel`** for the terminal 2-pane left-panel switcher on any shell/Codex/SSH host.
+- Run **`./bin/society view`** (auto-adapts to `agy` / `claude` / `panel`), **`./bin/society view --split`** (if `tmux` is installed), or **`./bin/society hub`** (web sidebar).
+- Link extra code/doc repositories anytime: **`./bin/society link --agent atlas --repo ~/path/to/repo`**.
 - Every agent workspace automatically inherits built-in role skills + your safe non-secret skills from `~/.claude`, `~/.gemini`, `~/.agents`, and sibling `~/atlas` (strictly keeping work skills inside `atlas` only).
 
 ## Strict Isolation Rule

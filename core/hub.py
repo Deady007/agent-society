@@ -31,7 +31,7 @@ def build_hub_state(paths: SocietyPaths) -> dict[str, Any]:
     agents_out: list[dict[str, Any]] = []
 
     for agent, meta in active.items():
-        ws = paths.workspace_for(agent)
+        ws = paths.workspace_for(agent, cfg)
         now_file = ws / "ops" / "NOW.md"
         now_text = now_file.read_text(encoding="utf-8", errors="ignore").strip() if now_file.is_file() else ""
         skills_dir = ws / ".claude" / "skills"
@@ -80,7 +80,8 @@ def build_hub_state(paths: SocietyPaths) -> dict[str, Any]:
 
 def send_agent_prompt(paths: SocietyPaths, agent: str, message: str) -> dict[str, Any]:
     """Send a turn to an agent workspace cleanly via Claude Code or return helpful error."""
-    ws = paths.workspace_for(agent)
+    cfg = load_society_config(paths)
+    ws = paths.workspace_for(agent, cfg)
     if not ws.is_dir():
         raise FileNotFoundError(f"Workspace missing for '{agent}'.")
     claude_bin = shutil.which("claude")

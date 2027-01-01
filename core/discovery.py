@@ -278,12 +278,14 @@ def discover_cli_context(
                 pass
 
     # 4. Existing sibling agent workspaces in home dir (e.g., ~/atlas, ~/scout synced from another PC)
+    existing_workspaces: dict[str, str] = {}
     for sib in ("atlas", "scout", "penny", "nirvana", "studio", "bridge"):
         sib_dir = home / sib
         if not sib_dir.is_dir():
             continue
         if cwd and sib_dir.resolve() == cwd.resolve():
             continue
+        existing_workspaces[sib] = str(sib_dir.resolve())
         for cand_name in ("GEMINI.md", "GUIDE.md", "ops/NOW.md"):
             cand_path = sib_dir / cand_name
             if cand_path.is_file():
@@ -321,6 +323,7 @@ def discover_cli_context(
         "scanned_files_count": len(sources),
         "sources": sources[:12],
         "existing_agents": existing_agents,
+        "existing_workspaces": existing_workspaces,
         "discovered_skills_count": skill_count,
         "discovered_skills": {
             "work": [s["name"] for s in skill_sources["work"]],
@@ -434,6 +437,9 @@ def format_discovery_summary(report: dict[str, Any]) -> str:
         lines.append(f"- Found Privacy Rules: {'; '.join(s['confidentiality_rules'])}")
     if report["existing_agents"]:
         lines.append(f"- Existing Agent Definitions: {', '.join(report['existing_agents'])}")
+    if report.get("existing_workspaces"):
+        linked_str = ", ".join(f"{k}={v}" for k, v in sorted(report["existing_workspaces"].items()))
+        lines.append(f"- Existing Sibling Workspaces Found: {linked_str}")
     if report.get("discovered_skills_count"):
         lines.append(f"- Inheritable External Skills Found: {report['discovered_skills_count']}")
     if report["gaps"]:

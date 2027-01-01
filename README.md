@@ -7,24 +7,25 @@ Portable multi-agent harness with isolated **work vs personal** workspaces, pers
 ```bash
 git clone https://github.com/Deady007/agent-society.git
 cd agent-society
-claude                # Or run `./setup.sh` in terminal; analyzes existing CLI memory & asks interactive options!
+claude                # Or run `agy .`, `codex`, or `./setup.sh` in terminal
 ```
 
-Inside Claude Code, opening the repo triggers first-run discovery automatically — or type **`/interview`** / **`/setup`** anytime to get interactive option choices right under the prompt bar (`AskUserQuestion`).
+Opening the repo in **Antigravity (`agy`)** or **Claude Code (`claude`)** triggers CLI-native discovery automatically — or invoke **`/interview`** / **`/setup`** anytime for interactive option pickers (`ask_question` in `agy`, `AskUserQuestion` in `claude`).
 
-Then open the **left / side panel**:
+Then launch the **CLI-appropriate Agent View** (auto-detected from environment or `--cli`):
 
 ```bash
-# Option A: Always-visible Side-by-Side View (requires tmux: left = Agent View, right = active agent chat)
-./bin/society view --split
-
-# Option B: Native Claude Code Agent View (press Space for side peek panel, Enter for full chat)
+# Auto-adapts: opens `agy agentview` under Antigravity, `claude agents` under Claude, or terminal panel elsewhere
 ./bin/society view
 
-# Option C: Antigravity-style Web Sidebar Hub (permanent Left Agent View + right workspace chat/logs)
-./bin/society hub
+# Antigravity native Agent View or Web Hub sidebar:
+./bin/society view --cli agy       # runs `agy agentview` (`--split` opens `agy --hub`)
 
-# Option D: Universal Terminal 2-Pane Left-Panel UI (works on SSH servers, Codex, Gemini, Claude, or shell)
+# Claude Code side-by-side tmux split (left = Agent View, right = active agent chat):
+./bin/society view --split
+
+# Universal localhost Web Sidebar Hub or Terminal 2-Pane Left Panel:
+./bin/society hub
 ./bin/society panel
 ```
 
@@ -78,22 +79,46 @@ export AGENT_SOCIETY_HOME="$HOME/.agent-society"
 ./bin/society panel
 ```
 
+## Documentation Index
+
+Deep-dive docs live under `docs/` and CLI root guides:
+- **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — 6-agent architecture, FTS5 scoping, and module map
+- **[docs/CLI_COMPATIBILITY.md](docs/CLI_COMPATIBILITY.md)** — Native parity across `agy`, `claude`, `codex`, and server shells
+- **[docs/AGENTS_CATALOG.md](docs/AGENTS_CATALOG.md)** — Role playbooks, built-in skills, and guardrails per agent
+- **[docs/SKILLS_AND_MEMORY.md](docs/SKILLS_AND_MEMORY.md)** — Discovery noise filtering, safe skill inheritance, and recall
+- **[docs/REFERENCED_REPOS.md](docs/REFERENCED_REPOS.md)** — Linking existing sibling repos (`--link-existing`) and `referenced_repos`
+- Root guides: **[GEMINI.md](GEMINI.md)** (`agy`) · **[CLAUDE.md](CLAUDE.md)** (`claude`) · **[AGENTS.md](AGENTS.md)** (`codex`)
+
+## Linking Existing Workspaces & Referenced Repos
+
+Already maintain `~/atlas`, `~/scout`, or separate codebase/notes repositories?
+- **Auto-link existing sibling workspaces during setup:** `./bin/society init --non-interactive --link-existing` (never overwrites existing `ops/NOW.md`, `GEMINI.md`, or `Hub.md` without `--force`).
+- **Link a primary workspace or extra referenced repo anytime:**
+  ```bash
+  ./bin/society link --agent atlas --repo ~/atlas --primary
+  ./bin/society link --agent atlas --repo ~/work/api-service
+  ./bin/society link --list
+  ./bin/society unlink --agent atlas --repo ~/work/api-service
+  ```
+- Referenced repo docs stay strictly isolated inside that agent's FTS5 scope (`atlas` stays separated from `personal` agents).
+
 ## CLI Command Reference
 
 | Command | Purpose |
 | :--- | :--- |
-| `./bin/society discover` | Analyze existing Claude, Antigravity, Codex, and Git context read-only |
-| `./setup.sh` | Interactive option wizard (`--quick`, `--force`, `--server`, `--enable-agent-view`) |
-| `./bin/society view` | Boot background agents once and open Claude Agent View (`--split` for tmux side-by-side, `--boot-only`, `--respawn`) |
+| `./bin/society discover` | Analyze existing Claude, Antigravity, Codex, Git, and sibling repos read-only |
+| `./setup.sh` | Interactive option wizard (`--quick`, `--force`, `--cli`, `--link-existing`, `--server`) |
+| `./bin/society view` | CLI-native Agent View (`agy agentview`, `claude agents`, `--split`, `--cli hub`) |
 | `./bin/society hub` | Start Antigravity-style localhost Side Agent View Web UI (`http://127.0.0.1:4410`) |
 | `./bin/society panel` | Open 2-pane terminal left-panel switcher (`--snapshot` for text preview) |
-| `./bin/society run --agent <name> --cli <auto\|claude\|codex\|agy>` | Open one agent directly |
-| `./bin/society init` | Scriptable onboarding (`--non-interactive`, `--force`) |
+| `./bin/society run --agent <name> --cli <auto\|agy\|claude\|codex>` | Open one agent directly |
+| `./bin/society init` | Scriptable onboarding (`--non-interactive`, `--cli`, `--link-existing`, `--install-agy`, `--force`) |
+| `./bin/society link` / `unlink` | Attach or remove a `--primary` workspace override or `referenced_repos` |
 | `./bin/society handover-prompt` | Print the universal CLI-to-server handover prompt |
 | `./bin/society import-handover <file>` | Import handover JSON/Markdown (`--allow-redaction`, `--force`) |
-| `./bin/society adapters` | Regenerate Claude, Codex, and Antigravity configs |
+| `./bin/society adapters` | Regenerate Claude, Codex, and Antigravity bindings (`--install-agy`) |
 | `./bin/society query "<terms>" --scope <work\|personal>` | Search isolated FTS5 memory |
-| `./bin/society doctor` | Validate adapters, JSON/TOML, `bgIsolation`, and secret hygiene |
+| `./bin/society doctor` | Validate adapters, linked repos, `bgIsolation`, and secret hygiene |
 | `./bin/society sync-git --repo <path>` | Sync clean per-agent branches into a private git repo |
 
 ## Running Tests

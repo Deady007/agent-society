@@ -81,11 +81,16 @@ def detect_active_agent(
     best_match: tuple[int, str] | None = None
     for cand in candidates:
         for agent in enabled_agents(cfg):
-            root = paths.workspace_for(agent).resolve()
+            root = paths.workspace_for(agent, cfg).resolve()
             if cand == root or root in cand.parents:
-                score = len(str(root))
+                score = len(str(root)) + 10_000
                 if best_match is None or score > best_match[0]:
                     best_match = (score, agent)
+            for ref_repo in paths.referenced_repos_for(agent, cfg):
+                if cand == ref_repo or ref_repo in cand.parents:
+                    score = len(str(ref_repo))
+                    if best_match is None or score > best_match[0]:
+                        best_match = (score, agent)
     return best_match[1] if best_match else None
 
 
@@ -133,11 +138,16 @@ def iter_scope_files(paths: SocietyPaths, cfg: dict[str, Any], target_scopes: se
             add_file(md, scope)
 
     for agent in enabled_agents(cfg):
-        ws = paths.workspace_for(agent)
-        for top in ("GUIDE.md", "GEMINI.md", "Hub.md"):
+        ws = paths.workspace_for(agent, cfg)
+        for top in ("GUIDE.md", "GEMINI.md", "Hub.md", "Atlas Hub.md", "INTEGRATIONS.md", "SETUP.md"):
             add_file(ws / top, agent)
         for sub in ("ops", "projects", "library", "outreach", "resumes", "schedule", "notes"):
             add_tree(ws / sub, agent)
+        for ref_repo in paths.referenced_repos_for(agent, cfg):
+            for top in ("README.md", "ARCHITECTURE.md", "GUIDE.md", "SETUP.md", "GEMINI.md", "CLAUDE.md", "AGENTS.md"):
+                add_file(ref_repo / top, agent)
+            for sub in ("docs", "ops"):
+                add_tree(ref_repo / sub, agent)
 
     return items
 
@@ -283,23 +293,35 @@ def search_memory(
     return results
 
 
-def _onboarding_message(paths: SocietyPaths, cwd: Path | None = None) -> str:
+def _onboarding_message(paths: SocietyPaths, cwd: Path | None = None, client: str = "auto") -> str:
     report = discover_cli_context(cwd=cwd or paths.root)
     summary = format_discovery_summary(report)
+    cli_flag = "agy" if client == "antigravity" else ("claude" if client == "claude" else "auto")
+    existing_ws = report.get("existing_workspaces") or {}
+    link_hint = (
+        f"- Sibling repos found ({', '.join(sorted(existing_ws.keys()))}): offer `--link-existing` to use them directly without copying or overwriting files.\n"
+        if existing_ws
+        else ""
+    )
+    picker_hint = (
+        "- Active CLI is Antigravity (`agy`): ALWAYS call `ask_question` with clickable options (use `AskUserQuestion` in Claude Code) — never dump a raw text wall.\n"
+        if client == "antigravity"
+        else "- In Claude Code: call `AskUserQuestion` so options appear under the prompt bar (in Antigravity, call `ask_question`) — never dump a raw numbered text wall.\n"
+    )
     return (
         "[Onboarding Required — Interactive Option Interview]\n"
-        "Hooks, subagents (`.claude/agents/*.md`), and `worktree.bgIsolation='none'` are ALREADY configured. "
+        "Hooks, adapters, and CLI docs (`GEMINI.md`, `CLAUDE.md`, `AGENTS.md`, `docs/*.md`) are ALREADY wired. "
         "Do NOT inspect tests or patch hooks.\n\n"
         f"[Existing CLI Memory Discovery]\n{summary}\n\n"
         "HOW TO INTERVIEW THE USER:\n"
-        "- In Claude Code: use your built-in `AskUserQuestion` tool so clickable/arrow-key options appear right under the prompt bar (like `/settings` or `/interview`). Do NOT dump a raw numbered text wall in chat.\n"
-        "- In Antigravity: use `ask_question` with clickable options.\n"
-        "- Pre-fill options using the discovered context above (Recommended first) and ask ONLY about missing/unconfirmed choices (Name/Style, Work role & tasks, Personal goals & private names, and whether to set global `~/.claude/settings.json` Agent View default -> default No).\n"
-        "- Accept custom details via the picker's 'Other' option cleanly, then run ONE command:\n"
-        "  `./bin/society init --non-interactive --name \"...\" --style \"...\" --work-summary \"...\" "
-        "--work-tasks \"...\" --personal-goals \"...\" --confidential \"...\"` (add `--enable-agent-view` ONLY if user picks Yes)\n"
-        "Then run `./bin/society doctor` and `./bin/society view --boot-only`.\n"
-        f"Users can also trigger `/interview` or `/setup` anytime. Full guide: `{paths.prompts_dir / 'ONBOARDING_INTERVIEW.md'}`."
+        f"{picker_hint}"
+        f"{link_hint}"
+        "- Pre-fill options from discovered context (Recommended first) for Name/Style, Work focus (`atlas`), Personal goals (`scout`/`penny`/`nirvana`/`studio`), private names, and whether to link existing repos.\n"
+        "- Save cleanly in ONE command:\n"
+        f"  `./bin/society init --non-interactive --cli {cli_flag} --name \"...\" --style \"...\" --work-summary \"...\" "
+        "--work-tasks \"...\" --personal-goals \"...\" --confidential \"...\"` (add `--link-existing` if linking sibling repos; add `--enable-agent-view` ONLY if user wants global Claude Agent View)\n"
+        "Then run `./bin/society doctor` and open `./bin/society view` (`agy agentview` in Antigravity, `claude agents` in Claude, or `./bin/society panel`).\n"
+        f"Full guide: `{paths.prompts_dir / 'ONBOARDING_INTERVIEW.md'}`."
     )
 
 
@@ -359,13 +381,13 @@ def handle_hook(
         blocks: list[str] = []
         if not cfg.get("onboarded", False):
             cwd_val = Path(str(payload["cwd"])) if payload.get("cwd") else paths.root
-            blocks.append(_onboarding_message(paths, cwd=cwd_val))
+            blocks.append(_onboarding_message(paths, cwd=cwd_val, client=target_client))
         if paths.rules_file.is_file():
             rules_text = paths.rules_file.read_text(encoding="utf-8", errors="ignore").strip()
             if rules_text:
                 blocks.append(f"[Society Rules]\n{rules_text[:1500]}")
         if agent:
-            now_path = paths.workspace_for(agent) / "ops" / "NOW.md"
+            now_path = paths.workspace_for(agent, cfg) / "ops" / "NOW.md"
             if now_path.is_file():
                 now_text = now_path.read_text(encoding="utf-8", errors="ignore").strip()
                 if now_text:
@@ -377,7 +399,7 @@ def handle_hook(
             if cfg.get("onboarded", False) and agents_summary:
                 blocks.append(
                     f"[Agent Society Root]\nEnabled agents: {agents_summary}.\n"
-                    "Use `./bin/society view` for Claude Agent View left-panel, or `./bin/society panel` for interactive workspace switching."
+                    "Use `./bin/society view` (`agy agentview` / `claude agents` / curses panel) or `./bin/society hub` for side-by-side switching."
                 )
         if not blocks:
             return {}
@@ -407,7 +429,7 @@ def handle_hook(
             sync_index(con, paths, cfg, scopes=scopes)
             exclude = {str(paths.rules_file.resolve())}
             if agent:
-                exclude.add(str((paths.workspace_for(agent) / "ops" / "NOW.md").resolve()))
+                exclude.add(str((paths.workspace_for(agent, cfg) / "ops" / "NOW.md").resolve()))
             hits = search_memory(con, raw_input, scopes=scopes, limit=3, exclude_paths=exclude)
             if not hits:
                 return {}

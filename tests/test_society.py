@@ -17,7 +17,7 @@ if str(PACKAGE_ROOT) not in sys.path:
     sys.path.insert(0, str(PACKAGE_ROOT))
 
 from bin.society import main as society_main  # noqa: E402
-from core.cli_adapters import configure_claude_agent_view  # noqa: E402
+from core.cli_adapters import configure_claude_agent_view, install_antigravity_bindings  # noqa: E402
 from core.discovery import discover_cli_context  # noqa: E402
 from core.handover import (  # noqa: E402
     BEGIN_MARKER,
@@ -28,8 +28,18 @@ from core.handover import (  # noqa: E402
 )
 from core.hub import build_hub_state  # noqa: E402
 from core.memory_engine import allowed_scopes_for_agent, connect_db, handle_hook, search_memory  # noqa: E402
-from core.panel import launch_claude_agent_view, render_panel_snapshot  # noqa: E402
-from core.paths import resolve_paths  # noqa: E402
+from core.panel import detect_runtime_cli, launch_claude_agent_view, render_panel_snapshot  # noqa: E402
+from core.paths import load_society_config, resolve_paths  # noqa: E402
+
+_CLI_ENV_PREFIXES = ("ANTIGRAVITY_", "AGY_", "GEMINI_CLI", "CLAUDECODE", "CLAUDE_CODE_", "CODEX_")
+
+
+def _stripped_cli_env(base_env: dict[str, str]) -> dict[str, str]:
+    return {
+        k: v
+        for k, v in base_env.items()
+        if not any(k == p or k.startswith(p) for p in _CLI_ENV_PREFIXES)
+    }
 
 
 class AgentSocietyTests(unittest.TestCase):
@@ -40,12 +50,15 @@ class AgentSocietyTests(unittest.TestCase):
         self.root.mkdir(parents=True, exist_ok=True)
         self.empty_home.mkdir(parents=True, exist_ok=True)
         self.paths = resolve_paths(self.root)
+        self._env_patch = patch.dict(os.environ, _stripped_cli_env(dict(os.environ)), clear=True)
+        self._env_patch.start()
+        self.addCleanup(self._env_patch.stop)
 
     def tearDown(self) -> None:
         self.tmp.cleanup()
 
     def _run_cli(self, *args: str, stdin_text: str = "", extra_env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
-        env = dict(os.environ)
+        env = _stripped_cli_env(dict(os.environ))
         env["AGENT_SOCIETY_HOME"] = str(self.root)
         env["HOME"] = str(self.empty_home)
         if extra_env:
@@ -458,7 +471,9 @@ class AgentSocietyTests(unittest.TestCase):
         snap = render_panel_snapshot(self.paths)
         self.assertIn("atlas", snap)
         self.assertIn("bridge", snap)
-        plan = launch_claude_agent_view(self.paths, agents=["atlas", "scout"], boot_only=True, dry_run=True)
+        plan = launch_claude_agent_view(
+            self.paths, agents=["atlas", "scout"], boot_only=True, cli="claude", dry_run=True
+        )
         self.assertEqual(plan["selected_agents"], ["atlas", "scout"])
         self.assertTrue(plan["boot_only"])
         self.assertIsNone(plan["view_command"])
@@ -523,7 +538,9 @@ class AgentSocietyTests(unittest.TestCase):
         self.assertIn("custom-po-spec", doc_json["skills_per_agent"]["atlas"])
         self.assertNotIn("custom-po-spec", doc_json["skills_per_agent"]["scout"])
 
-        split_plan = launch_claude_agent_view(self.paths, agents=["atlas", "scout"], split=True, focus="scout", dry_run=True)
+        split_plan = launch_claude_agent_view(
+            self.paths, agents=["atlas", "scout"], split=True, focus="scout", cli="claude", dry_run=True
+        )
         self.assertTrue(split_plan["split"])
         self.assertEqual(split_plan["focus_agent"], "scout")
         self.assertEqual(split_plan["view_command"][0][0], "tmux")
@@ -658,6 +675,119 @@ class AgentSocietyTests(unittest.TestCase):
             check=True,
         )
         self.assertIn("First-Run Onboarding Interview", onb.stdout)
+
+    def test_cross_cli_detection_agy_bindings_and_referenced_repo_isolation(self) -> None:
+        # 1. Runtime CLI precedence: explicit > CLAUDECODE > CODEX_* > ANTIGRAVITY_* > cfg > PATH
+        with patch.dict(os.environ, {"ANTIGRAVITY_AGENT": "1"}, clear=False):
+            self.assertEqual(detect_runtime_cli(None, "auto"), "agy")
+            with patch.dict(os.environ, {"CLAUDECODE": "1"}, clear=False):
+                self.assertEqual(detect_runtime_cli(None, "auto"), "claude")
+                self.assertEqual(detect_runtime_cli(None, "agy"), "agy")
+        self.assertEqual(detect_runtime_cli({"environment": {"primary_cli": "agy"}}, "auto"), "agy")
+
+        # 2. Existing sibling workspace + Antigravity protection + referenced repo isolation
+        fake_home = self.root.parent / "agy_home"
+        existing_atlas = fake_home / "atlas"
+        (existing_atlas / "ops").mkdir(parents=True)
+        custom_now = "# Active Right Now\n- Keep custom linked atlas priority task\n"
+        (existing_atlas / "ops" / "NOW.md").write_text(custom_now, encoding="utf-8")
+
+        # Simulate unmanaged ~/.gemini/config files that must NOT be overwritten when force=False
+        unmanaged_agent = fake_home / ".gemini" / "config" / "agents" / "atlas" / "agent.md"
+        unmanaged_agent.parent.mkdir(parents=True)
+        unmanaged_agent.write_text("# My Hand-Written Agent\n", encoding="utf-8")
+        personal_mem = fake_home / ".gemini" / "config" / "plugins" / "personal-memory"
+        personal_mem.mkdir(parents=True)
+        (personal_mem / "plugin.json").write_text('{"name":"personal-memory"}\n', encoding="utf-8")
+
+        # Initialize with --cli agy and --link-existing
+        res_init = self._run_cli(
+            "init",
+            "--non-interactive",
+            "--cli",
+            "agy",
+            "--link-existing",
+            "--name",
+            "Sam",
+            "--work-summary",
+            "Lead PO",
+            extra_env={"HOME": str(fake_home)},
+        )
+        self.assertEqual(res_init.returncode, 0, res_init.stderr)
+
+        # Custom NOW.md preserved; adapters written; unmanaged agy agent & personal-memory untouched
+        self.assertEqual((existing_atlas / "ops" / "NOW.md").read_text(encoding="utf-8"), custom_now)
+        self.assertTrue((existing_atlas / "CLAUDE.md").is_file())
+        self.assertTrue((existing_atlas / "AGENTS.md").is_file())
+        self.assertEqual(unmanaged_agent.read_text(encoding="utf-8"), "# My Hand-Written Agent\n")
+        self.assertFalse((fake_home / ".gemini" / "config" / "plugins" / "agent-society").exists())
+        self.assertTrue((fake_home / ".gemini" / "config" / "agents" / "scout" / "agent.md").is_file())
+
+        # Force overwrite updates even unmanaged agy agent definition when explicitly requested
+        cfg = load_society_config(self.paths)
+        res_agy_force = install_antigravity_bindings(self.paths, cfg, user_home=fake_home, force=True)
+        self.assertIn("atlas", res_agy_force["installed_agents"])
+        self.assertIn("# managed-by: agent-society", unmanaged_agent.read_text(encoding="utf-8"))
+
+        # Clean Antigravity home without pre-existing personal-memory installs plugin hooks too
+        fresh_agy_home = self.root.parent / "fresh_agy_home"
+        fresh_agy_home.mkdir()
+        res_agy_fresh = install_antigravity_bindings(self.paths, cfg, user_home=fresh_agy_home, force=False)
+        self.assertTrue(res_agy_fresh["plugin_installed"])
+        self.assertTrue((fresh_agy_home / ".gemini" / "config" / "plugins" / "agent-society" / "hooks.json").is_file())
+        self.assertTrue((fresh_agy_home / ".gemini" / "config" / "plugins" / "agent-society" / "plugin.json").is_file())
+
+        # 3. Antigravity view plans (agentview & --hub split)
+        agy_plan = launch_claude_agent_view(self.paths, cli="agy", dry_run=True)
+        self.assertEqual(agy_plan["cli"], "agy")
+        self.assertEqual(agy_plan["view_command"], ["agy", "agentview"])
+        agy_hub_plan = launch_claude_agent_view(self.paths, cli="agy", split=True, dry_run=True)
+        self.assertEqual(agy_hub_plan["view_command"], ["agy", "--hub"])
+        cli_view = self._run_cli("view", "--cli", "agy", "--dry-run", extra_env={"HOME": str(fake_home)})
+        self.assertEqual(cli_view.returncode, 0, cli_view.stderr)
+        self.assertEqual(json.loads(cli_view.stdout)["view_command"], ["agy", "agentview"])
+
+        # 4. Link referenced repo to atlas -> searchable ONLY in work scope, never in personal scope
+        ref_repo = self.root.parent / "ref_service_repo"
+        (ref_repo / "docs").mkdir(parents=True)
+        (ref_repo / "docs" / "architecture.md").write_text(
+            "# Service Spec\n\nSecretServiceBlueprintsPipeline lives here.\n",
+            encoding="utf-8",
+        )
+        link_res = self._run_cli(
+            "link", "--agent", "atlas", "--repo", str(ref_repo), extra_env={"HOME": str(fake_home)}
+        )
+        self.assertEqual(link_res.returncode, 0, link_res.stderr)
+
+        list_res = self._run_cli("link", "--list", extra_env={"HOME": str(fake_home)})
+        self.assertEqual(list_res.returncode, 0, list_res.stderr)
+        links_json = json.loads(list_res.stdout)["links"]
+        self.assertTrue(links_json["atlas"]["custom_workspace"])
+        self.assertIn(str(ref_repo.resolve()), links_json["atlas"]["referenced_repos"])
+
+        doc_res = self._run_cli("doctor", extra_env={"HOME": str(fake_home)})
+        self.assertEqual(doc_res.returncode, 0, doc_res.stderr)
+        doc_json = json.loads(doc_res.stdout)
+        self.assertEqual(doc_json["primary_cli"], "agy")
+        self.assertIn("atlas", doc_json["linked_workspaces"])
+
+        q_work = json.loads(self._run_cli("query", "SecretServiceBlueprintsPipeline", "--scope", "work").stdout)
+        self.assertEqual(q_work["count"], 1)
+        q_pers = json.loads(self._run_cli("query", "SecretServiceBlueprintsPipeline", "--scope", "personal").stdout)
+        self.assertEqual(q_pers["count"], 0)
+
+        # Hook injection inside linked external atlas workspace resolves atlas hot state cleanly
+        hook_atlas = handle_hook(self.paths, "SessionStart", {"cwd": str(existing_atlas)}, client="antigravity")
+        hook_msg = hook_atlas["injectSteps"][0]["systemMessage"]["systemMessage"]
+        self.assertIn("Keep custom linked atlas priority task", hook_msg)
+
+        # Unlink cleans referenced_repos and removes indexed chunks
+        unlink_res = self._run_cli(
+            "unlink", "--agent", "atlas", "--repo", str(ref_repo), extra_env={"HOME": str(fake_home)}
+        )
+        self.assertEqual(unlink_res.returncode, 0, unlink_res.stderr)
+        q_after = json.loads(self._run_cli("query", "SecretServiceBlueprintsPipeline", "--scope", "work").stdout)
+        self.assertEqual(q_after["count"], 0)
 
 
 if __name__ == "__main__":

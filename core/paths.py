@@ -71,8 +71,41 @@ class SocietyPaths:
     def cli_entrypoint(self) -> Path:
         return self.package_root / "bin" / "society.py"
 
-    def workspace_for(self, agent: str) -> Path:
+    def workspace_for(self, agent: str, cfg: dict[str, Any] | None = None) -> Path:
+        """Return resolved primary workspace directory (external linked repo or workspaces/<agent>)."""
+        active_cfg = cfg
+        if active_cfg is None and self.society_config.is_file():
+            try:
+                active_cfg = json.loads(self.society_config.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                active_cfg = None
+        if isinstance(active_cfg, dict):
+            meta = (active_cfg.get("agents") or {}).get(agent)
+            if isinstance(meta, dict) and meta.get("workspace_path"):
+                return Path(str(meta["workspace_path"])).expanduser().resolve()
         return self.workspaces_dir / agent
+
+    def referenced_repos_for(self, agent: str, cfg: dict[str, Any] | None = None) -> list[Path]:
+        """Return validated external repository directories linked to this agent."""
+        active_cfg = cfg
+        if active_cfg is None and self.society_config.is_file():
+            try:
+                active_cfg = json.loads(self.society_config.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError):
+                active_cfg = None
+        if not isinstance(active_cfg, dict):
+            return []
+        meta = (active_cfg.get("agents") or {}).get(agent)
+        if not isinstance(meta, dict):
+            return []
+        repos: list[Path] = []
+        seen: set[Path] = set()
+        for raw in meta.get("referenced_repos") or []:
+            p = Path(str(raw)).expanduser().resolve()
+            if p.is_dir() and p not in seen:
+                seen.add(p)
+                repos.append(p)
+        return repos
 
 
 def resolve_paths(root_arg: str | Path | None = None) -> SocietyPaths:

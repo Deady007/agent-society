@@ -29,7 +29,28 @@ DEFAULT_BOOT_PROMPTS: dict[str, str] = {
 
 
 def detected_clis() -> list[str]:
-    return [c for c in ("claude", "codex", "agy", "gemini") if shutil.which(c)]
+    return [c for c in ("claude", "agy", "codex", "gemini") if shutil.which(c)]
+
+
+def detect_runtime_cli(cfg: dict[str, Any] | None = None, requested: str = "auto") -> str:
+    """Resolve active CLI mode from explicit request, runtime env vars, config, or PATH."""
+    norm = requested.strip().lower()
+    if norm and norm != "auto":
+        return "agy" if norm == "antigravity" else norm
+    if "CLAUDECODE" in os.environ or any(k.startswith("CLAUDE_CODE_") for k in os.environ):
+        return "claude"
+    if any(k.startswith("CODEX_") for k in os.environ):
+        return "codex"
+    if any(k.startswith(("ANTIGRAVITY_", "AGY_", "GEMINI_CLI")) for k in os.environ):
+        return "agy"
+    if isinstance(cfg, dict):
+        pref = str((cfg.get("environment") or {}).get("primary_cli") or "").strip().lower()
+        if pref and pref != "auto":
+            return "agy" if pref == "antigravity" else pref
+    for cand in ("claude", "agy", "codex"):
+        if shutil.which(cand):
+            return cand
+    return "panel"
 
 
 def _clean_claude_env() -> dict[str, str]:
@@ -153,22 +174,52 @@ def launch_claude_agent_view(
     clean: bool = False,
     split: bool = False,
     focus: str = "atlas",
+    cli: str = "auto",
     all_projects: bool = False,
     enable_default: bool = False,
     dry_run: bool = False,
     user_home: Path | None = None,
 ) -> dict[str, Any]:
-    """Boot background Claude agent sessions once and open `claude agents` (or tmux side-by-side layout)."""
+    """Launch CLI-appropriate Agent View (Antigravity agentview/--hub, Claude agents/tmux split, or panel)."""
     cfg = load_society_config(paths)
     if not paths.society_config.is_file() or not bool(cfg.get("onboarded", False)):
         raise RuntimeError("Agent Society is not set up yet. Run `./setup.sh` or `./bin/society init` first.")
 
+    target_cli = detect_runtime_cli(cfg, cli)
     active = enabled_agents(cfg)
     selected = [a for a in (agents or list(active.keys())) if a in active]
     focus_agent = focus if focus in active else (selected[0] if selected else "atlas")
 
-    if not paths.workspaces_dir.is_dir():
-        sync_adapters(paths, user_home=user_home)
+    if any(not (paths.workspace_for(a, cfg) / "CLAUDE.md").is_file() for a in selected):
+        sync_adapters(paths, user_home=user_home, install_agy=(target_cli == "agy"))
+
+    if target_cli == "agy":
+        agy_bin = shutil.which("agy")
+        agy_cmd = ["agy", "--hub"] if split else ["agy", "agentview"]
+        plan: dict[str, Any] = {
+            "cli": "agy",
+            "agy_installed": bool(agy_bin),
+            "split": split,
+            "selected_agents": selected,
+            "boot_only": boot_only,
+            "boot_commands": [],
+            "view_command": None if boot_only else agy_cmd,
+        }
+        if dry_run or boot_only or not agy_bin:
+            return plan
+        proc = subprocess.run(agy_cmd, cwd=str(paths.root), env=_clean_claude_env())
+        plan["exit_code"] = proc.returncode
+        return plan
+
+    if target_cli == "panel" or (target_cli == "codex" and not shutil.which("claude")):
+        if dry_run or boot_only:
+            return {
+                "cli": target_cli,
+                "selected_agents": selected,
+                "view_command": [sys.executable, str(paths.cli_entrypoint), "--root", str(paths.root), "panel"],
+            }
+        rc = run_terminal_panel(paths, default_cli=target_cli if target_cli != "panel" else "auto")
+        return {"cli": target_cli, "exit_code": rc}
 
     claude_settings_path = None
     if enable_default:
@@ -202,7 +253,7 @@ def launch_claude_agent_view(
             if not respawn and agent in already_booted:
                 skipped_already_booted.append(agent)
                 continue
-            ws = paths.workspace_for(agent)
+            ws = paths.workspace_for(agent, cfg)
             prompt = DEFAULT_BOOT_PROMPTS.get(agent, "Read ops/NOW.md and reply in 2 short bullets when ready.")
             boot_cmds.append(
                 {
@@ -214,7 +265,7 @@ def launch_claude_agent_view(
 
     view_cmd = ["claude", "agents"] if all_projects else ["claude", "agents", "--cwd", str(paths.root)]
     session_name = f"agent-society-{abs(hash(str(paths.root))) % 10000}"
-    focus_ws = paths.workspace_for(focus_agent)
+    focus_ws = paths.workspace_for(focus_agent, cfg)
     focus_sess_id = (live_sessions.get(focus_agent) or {}).get("id")
     split_cmds: list[list[str]] = []
     if split:
@@ -302,8 +353,8 @@ def launch_claude_agent_view(
     return plan
 
 
-def _read_preview(paths: SocietyPaths, agent: str) -> str:
-    ws = paths.workspace_for(agent)
+def _read_preview(paths: SocietyPaths, agent: str, cfg: dict[str, Any] | None = None) -> str:
+    ws = paths.workspace_for(agent, cfg)
     now_p = ws / "ops" / "NOW.md"
     guide_p = ws / "GUIDE.md"
     parts: list[str] = [f"Workspace: {ws}"]
@@ -331,14 +382,19 @@ def render_panel_snapshot(paths: SocietyPaths) -> str:
     ]
     for agent, meta in active.items():
         scope = str(meta.get("scope") or "personal").upper()
-        ws = paths.workspace_for(agent)
+        ws = paths.workspace_for(agent, cfg)
         status = "ready" if (ws / "ops" / "NOW.md").is_file() else "uninitialized"
         lines.append(f"  - {agent:<8} [{scope:<8}] {status:<13} {meta.get('role_summary', '')}")
     return "\n".join(lines)
 
 
-def _launch_selected_cli(paths: SocietyPaths, agent: str, cli_choice: str) -> None:
-    ws = paths.workspace_for(agent)
+def _launch_selected_cli(
+    paths: SocietyPaths,
+    agent: str,
+    cli_choice: str,
+    cfg: dict[str, Any] | None = None,
+) -> None:
+    ws = paths.workspace_for(agent, cfg)
     cmd_map = {
         "claude": ["claude"],
         "codex": ["codex"],
@@ -401,7 +457,7 @@ def run_terminal_panel(paths: SocietyPaths, default_cli: str = "auto") -> int:
                 cur_agent, cur_meta = agents[selected_idx]
                 right_w = max(10, max_x - right_x - 2)
                 stdscr.addnstr(1, right_x + 1, str(cur_meta.get("title") or cur_agent), right_w, curses.A_BOLD)
-                preview_lines = _read_preview(paths, cur_agent).splitlines()
+                preview_lines = _read_preview(paths, cur_agent, cfg).splitlines()
                 for offset, line in enumerate(preview_lines):
                     row_y = 3 + offset
                     if row_y >= max_y - 2:
@@ -439,11 +495,11 @@ def run_terminal_panel(paths: SocietyPaths, default_cli: str = "auto") -> int:
         if act_type == "quit":
             return 0
         if act_type == "launch":
-            _launch_selected_cli(paths, action["agent"], action["cli"])
+            _launch_selected_cli(paths, action["agent"], action["cli"], cfg)
         elif act_type == "bg":
             if shutil.which("claude"):
                 ag = action["agent"]
-                ws = paths.workspace_for(ag)
+                ws = paths.workspace_for(ag, cfg)
                 prompt = DEFAULT_BOOT_PROMPTS.get(ag, "Read ops/NOW.md and reply briefly when ready.")
                 subprocess.run(["claude", "--bg", "--name", ag, prompt], cwd=str(ws), env=_clean_claude_env(), check=False)
                 status_msg = f"Started {ag} in Claude background mode (press 'v' for Agent View)."
