@@ -305,7 +305,12 @@ class AgentSocietyTests(unittest.TestCase):
         call_log = self.root / "claude_calls.log"
         fake_claude = fake_bin / "claude"
         fake_claude.write_text(
-            f"#!/usr/bin/env bash\nif [[ \"$1\" == \"agents\" ]]; then echo '[]'; exit 0; fi\necho \"$PWD :: $*\" >> {call_log}\n",
+            f"#!/usr/bin/env bash\n"
+            f"if [[ \"$1\" == \"agents\" ]]; then\n"
+            f"  echo '[{{\"id\":\"dead1\",\"name\":\"atlas\",\"state\":\"stopped\"}}]'\n"
+            f"  exit 0\n"
+            f"fi\n"
+            f"echo \"$PWD :: $*\" >> {call_log}\n",
             encoding="utf-8",
         )
         fake_claude.chmod(0o755)

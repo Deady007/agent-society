@@ -48,14 +48,18 @@ def _host_boot_id() -> str:
     return "local"
 
 
-def list_live_claude_sessions(paths: SocietyPaths) -> dict[str, dict[str, Any]]:
-    """Query `claude agents --json --all --cwd <root>` cleanly when claude CLI is installed."""
+def list_live_claude_sessions(paths: SocietyPaths, include_all: bool = False) -> dict[str, dict[str, Any]]:
+    """Query `claude agents --json [--all] --cwd <root>` cleanly when claude CLI is installed."""
     claude_bin = shutil.which("claude")
     if not claude_bin:
         return {}
+    cmd = ["claude", "agents", "--json"]
+    if include_all:
+        cmd.append("--all")
+    cmd.extend(["--cwd", str(paths.root)])
     try:
         proc = subprocess.run(
-            ["claude", "agents", "--json", "--all", "--cwd", str(paths.root)],
+            cmd,
             env=_clean_claude_env(),
             text=True,
             capture_output=True,
@@ -78,6 +82,22 @@ def list_live_claude_sessions(paths: SocietyPaths) -> dict[str, dict[str, Any]]:
         return by_agent
     except (OSError, subprocess.SubprocessError, json.JSONDecodeError):
         return {}
+
+
+def clean_stale_claude_sessions(paths: SocietyPaths) -> list[str]:
+    """Remove completed/stopped Claude background session entries under paths.root via `claude rm`."""
+    claude_bin = shutil.which("claude")
+    if not claude_bin:
+        return []
+    removed: list[str] = []
+    for agent, sess in list_live_claude_sessions(paths, include_all=True).items():
+        sid = sess.get("id")
+        state = str(sess.get("state") or "").lower()
+        if sid and state in {"stopped", "done", "exited", "killed"}:
+            proc = subprocess.run(["claude", "rm", str(sid)], env=_clean_claude_env(), capture_output=True, check=False)
+            if proc.returncode == 0:
+                removed.append(f"{agent}:{sid}")
+    return removed
 
 
 def _running_claude_bg_names() -> set[str]:
@@ -130,6 +150,7 @@ def launch_claude_agent_view(
     boot: bool = True,
     boot_only: bool = False,
     respawn: bool = False,
+    clean: bool = False,
     split: bool = False,
     focus: str = "atlas",
     all_projects: bool = False,
@@ -161,9 +182,18 @@ def launch_claude_agent_view(
             "Without tmux, run `./bin/society view` and press Space on an agent to open Claude's peek side panel."
         )
 
+    cleaned_stale: list[str] = []
+    if clean and claude_bin and not dry_run:
+        cleaned_stale = clean_stale_claude_sessions(paths)
+
     state = _load_boot_state(paths)
-    live_sessions = list_live_claude_sessions(paths) if claude_bin and not dry_run else {}
-    already_booted = set(state.get("booted", {}).keys()) | _running_claude_bg_names() | set(live_sessions.keys())
+    live_sessions = list_live_claude_sessions(paths, include_all=False) if claude_bin and not dry_run else {}
+    live_active_names = {
+        name
+        for name, sess in live_sessions.items()
+        if str(sess.get("state") or "").lower() not in {"stopped", "exited", "killed", "done"}
+    }
+    already_booted = set(state.get("booted", {}).keys()) | _running_claude_bg_names() | live_active_names
 
     boot_cmds: list[dict[str, Any]] = []
     skipped_already_booted: list[str] = []
@@ -209,6 +239,7 @@ def launch_claude_agent_view(
         "focus_agent": focus_agent,
         "selected_agents": selected,
         "boot_only": boot_only,
+        "cleaned_stale": cleaned_stale,
         "boot_commands": boot_cmds,
         "skipped_already_booted": skipped_already_booted,
         "view_command": None if boot_only else (split_cmds if split else view_cmd),

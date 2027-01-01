@@ -224,6 +224,7 @@ def _cmd_view(args: argparse.Namespace) -> int:
         boot=not args.no_boot,
         boot_only=args.boot_only,
         respawn=args.respawn,
+        clean=args.clean,
         split=args.split,
         focus=args.focus,
         all_projects=args.all_projects,
@@ -455,6 +456,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_view.add_argument("--no-boot", action="store_true", help="Open claude agents without spawning background sessions")
     p_view.add_argument("--boot-only", action="store_true", help="Boot background agents and exit without opening TUI")
     p_view.add_argument("--respawn", action="store_true", help="Force re-spawning agents even if already booted")
+    p_view.add_argument("--clean", action="store_true", help="Remove old stopped/done background entries before launching")
     p_view.add_argument("--split", action="store_true", help="Open persistent tmux split view: Agent View on left + live chat on right")
     p_view.add_argument("--focus", default="atlas", help="Right-pane agent when using --split (default: atlas)")
     p_view.add_argument("--all-projects", action="store_true", help="Show all Claude background projects, not only --cwd")

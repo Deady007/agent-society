@@ -26,7 +26,7 @@ def build_hub_state(paths: SocietyPaths) -> dict[str, Any]:
     """Return live status, NOW.md preview, skills, and recent output for all enabled agents."""
     cfg = load_society_config(paths)
     active = enabled_agents(cfg)
-    live = list_live_claude_sessions(paths)
+    live = list_live_claude_sessions(paths, include_all=True)
     claude_bin = shutil.which("claude")
     agents_out: list[dict[str, Any]] = []
 
@@ -86,7 +86,7 @@ def send_agent_prompt(paths: SocietyPaths, agent: str, message: str) -> dict[str
     claude_bin = shutil.which("claude")
     if not claude_bin:
         raise RuntimeError("`claude` CLI is not installed on PATH.")
-    live = list_live_claude_sessions(paths)
+    live = list_live_claude_sessions(paths, include_all=True)
     sess_id = (live.get(agent) or {}).get("sessionId")
     cmd = ["claude", "-p"]
     if sess_id:
