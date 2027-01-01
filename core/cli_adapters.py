@@ -134,6 +134,38 @@ def _render_antigravity_hooks(paths: SocietyPaths) -> dict[str, Any]:
     }
 
 
+def _render_sibling_roster(
+    paths: SocietyPaths,
+    agent: str,
+    scope: str,
+    cfg: dict[str, Any] | None,
+) -> str:
+    cfg_data = cfg if isinstance(cfg, dict) else load_society_config(paths)
+    active = enabled_agents(cfg_data)
+    cli_script = shlex.quote(str(paths.cli_entrypoint))
+    root_arg = shlex.quote(str(paths.root))
+    lines = ["## Sibling Workspaces (Exact Paths & Roles)", ""]
+    for other, meta in active.items():
+        if other == agent:
+            continue
+        o_scope = str(meta.get("scope") or "personal")
+        o_role = redact(str(meta.get("role_summary") or f"{other} agent")).strip()
+        o_ws = paths.workspace_for(other, cfg_data)
+        lines.append(
+            f"- **`{other}`** (`{o_scope}`): `{o_ws}` — {o_role} "
+            f"(launch: `python3 {cli_script} --root {root_arg} run --agent {other}`)"
+        )
+    if scope == "work":
+        lines.append(
+            "- Route personal tasks here (career/resume -> `scout`, budget/EMIs -> `penny`, "
+            "study -> `nirvana`, public social posts -> `studio`, MCP/CLI integrations -> `bridge`) "
+            "to those exact directories above; do NOT look in or create personal folders under `~`."
+        )
+    else:
+        lines.append("- Never read or copy files from `atlas` (`work` scope) into this personal workspace.")
+    return "\n".join(lines)
+
+
 def _render_entrypoint_doc(
     paths: SocietyPaths,
     agent: str,
@@ -141,21 +173,42 @@ def _render_entrypoint_doc(
     target_cli: str,
     cfg: dict[str, Any] | None = None,
 ) -> str:
+    cfg_data = cfg if isinstance(cfg, dict) else load_society_config(paths)
     scope = str(meta.get("scope") or "personal")
     title = str(meta.get("title") or agent.title())
     mem_scope = "work" if scope == "work" else "personal"
     cli_script = shlex.quote(str(paths.cli_entrypoint))
     root_arg = shlex.quote(str(paths.root))
+    bridge_ws = paths.workspace_for("bridge", cfg_data)
     isolation_note = (
         "Work scope enabled: allowed to read shared rules, work memory, and work MCP tools."
         if scope == "work"
         else "Personal isolation active: NEVER read or store private work credentials, client names, or work-scoped memory here."
     )
-    refs = paths.referenced_repos_for(agent, cfg)
+    refs = paths.referenced_repos_for(agent, cfg_data)
     ref_block = ""
     if refs:
         ref_lines = "\n".join(f"- `{r.name}` (`{r}`)" for r in refs)
-        ref_block = f"\n\nReferenced repositories (indexed under `{agent}` scope):\n{ref_lines}\n"
+        ref_block = f"\n\n## Referenced Repositories (Indexed Under `{agent}` Scope)\n\n{ref_lines}\n"
+
+    integration_block = ""
+    if agent == "atlas":
+        integration_block = (
+            "\n\n## Startup Integrations Prompt (Trigger `bridge` After Boot)\n\n"
+            "- On your first turn after booting, inspect `.mcp.json` (`mcpServers`).\n"
+            "- If no work integrations are connected yet, ask the user in 1 short bullet whether they want **Bridge** "
+            f"(`{bridge_ws}`) to set up work MCP connectors (Slack, Gmail/Drive, Issue Tracker, Notion) in "
+            f"`{paths.mcp_registry}` cleanly under `work` scope.\n"
+        )
+    elif agent == "bridge":
+        integration_block = (
+            "\n\n## Integrations Setup Role (Triggered After `atlas`)\n\n"
+            f"- Check `{paths.mcp_registry}` and generated `.mcp.json` / `.codex/config.toml` right after `atlas` boots.\n"
+            "- If work or personal connectors are missing, ask which integrations to configure, keep `work` tokens strictly in "
+            "`atlas`, then run `python3 {cli_script} --root {root_arg} adapters` and `doctor`.\n"
+        ).format(cli_script=cli_script, root_arg=root_arg)
+
+    roster_block = _render_sibling_roster(paths, agent, scope, cfg_data)
     return f"""# {title} ({target_cli} Adapter)
 
 Read these canonical files before acting:
@@ -171,7 +224,9 @@ python3 {cli_script} --root {root_arg} index --scope {mem_scope}
 ```
 
 Isolation rule:
-- {isolation_note}{ref_block}
+- {isolation_note}
+
+{roster_block}{integration_block}{ref_block}
 """
 
 
@@ -181,13 +236,31 @@ def _render_antigravity_agent_md(
     meta: dict[str, Any],
     cfg: dict[str, Any] | None = None,
 ) -> str:
+    cfg_data = cfg if isinstance(cfg, dict) else load_society_config(paths)
     title = str(meta.get("title") or agent.title())
     role = str(meta.get("role_summary") or "Specialized workspace agent.")
-    ws = paths.workspace_for(agent, cfg)
-    refs = paths.referenced_repos_for(agent, cfg)
-    ref_line = ""
+    ws = paths.workspace_for(agent, cfg_data)
+    refs = paths.referenced_repos_for(agent, cfg_data)
+    siblings = ", ".join(
+        f"`{a}` (`{paths.workspace_for(a, cfg_data)}`)"
+        for a in enabled_agents(cfg_data)
+        if a != agent
+    )
+    extra_lines: list[str] = []
+    if siblings:
+        extra_lines.append(f"4. Sibling workspaces live at exact paths: {siblings} (do not look elsewhere in `~`).")
+    if agent == "atlas":
+        extra_lines.append(
+            f"5. After booting, inspect `{ws / '.mcp.json'}`; if work MCP integrations are empty, ask if **bridge** should configure them in `{paths.mcp_registry}`."
+        )
+    elif agent == "bridge":
+        extra_lines.append(
+            f"5. Check `{paths.mcp_registry}` and integrations readiness right after `atlas` boots, keeping work tokens isolated from personal agents."
+        )
     if refs:
-        ref_line = "\n4. Referenced repositories: " + ", ".join(f"`{r}`" for r in refs) + "."
+        idx = 4 + len(extra_lines)
+        extra_lines.append(f"{idx}. Referenced repositories: " + ", ".join(f"`{r}`" for r in refs) + ".")
+    extra_block = ("\n" + "\n".join(extra_lines)) if extra_lines else ""
     return f"""---
 name: {agent}
 description: {role}
@@ -201,7 +274,7 @@ You are **{title}**.
 
 1. Read `{ws / 'GUIDE.md'}` (or `{ws / 'GEMINI.md'}`) and `{paths.rules_file}` first.
 2. Check `{ws / 'ops' / 'NOW.md'}` before starting any task.
-3. Respect the workspace's work-vs-personal isolation boundary at all times.{ref_line}
+3. Respect the workspace's work-vs-personal isolation boundary at all times.{extra_block}
 """
 
 
@@ -263,16 +336,29 @@ def install_antigravity_bindings(
 
 
 def _render_claude_subagent_md(paths: SocietyPaths, agent: str, meta: dict[str, Any], cfg: dict[str, Any] | None = None) -> str:
+    cfg_data = cfg if isinstance(cfg, dict) else load_society_config(paths)
     title = str(meta.get("title") or agent.title())
     role = str(meta.get("role_summary") or "Specialized workspace agent.")
     scope = str(meta.get("scope") or "personal")
-    ws = paths.workspace_for(agent, cfg)
+    ws = paths.workspace_for(agent, cfg_data)
     mem_scope = "work" if scope == "work" else "personal"
     boundary = (
-        "Work-scoped agent: may read work memory (`work-projects.md`) and `workspaces/atlas/`."
+        "Work-scoped agent: may read work memory (`work-projects.md`) and its own workspace/referenced repos."
         if scope == "work"
-        else "Personal isolation: NEVER read `workspaces/atlas/` or `state/memory/work-projects.md`."
+        else "Personal isolation: NEVER read `atlas` files or `state/memory/work-projects.md`."
     )
+    roster_line = _render_sibling_roster(paths, agent, scope, cfg_data)
+    extra = ""
+    if agent == "atlas":
+        extra = (
+            f"\n4. On startup, check `{ws / '.mcp.json'}`; if no work connectors are configured, "
+            "ask if the user wants **bridge** to set up integrations (Slack, Gmail/Drive, Issue Tracker, Notion)."
+        )
+    elif agent == "bridge":
+        extra = (
+            f"\n4. Right after **atlas** boots, audit `{paths.mcp_registry}` and ask which work/personal "
+            "integrations to configure and isolate."
+        )
     return f"""---
 name: {agent}
 description: {role}
@@ -290,7 +376,9 @@ You are **{title}**.
 Workspace root: `{ws}`
 1. Read `{ws / 'GUIDE.md'}` and `{ws / 'ops' / 'NOW.md'}` before responding.
 2. Query scoped memory via `python3 {paths.cli_entrypoint} --root {paths.root} query "<terms>" --scope {mem_scope}`.
-3. {boundary}
+3. {boundary}{extra}
+
+{roster_line}
 """
 
 

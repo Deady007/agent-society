@@ -268,18 +268,24 @@ def search_memory(
         ORDER BY rank
         LIMIT ?
         """,
-        (fts_expr, *sorted(scopes), max(limit * 3, 12)),
+        (fts_expr, *sorted(scopes), max(limit * 6, 30)),
     ).fetchall()
 
     results: list[dict[str, Any]] = []
     seen_paths: set[str] = set(exclude_paths or set())
+    seen_snippets: set[str] = set()
     for row in rows:
         path_str = row["path"]
         if path_str in seen_paths:
             continue
-        seen_paths.add(path_str)
         body = str(row["body"]).strip()
         snippet = body[:240] + ("..." if len(body) > 240 else "")
+        norm_sig = re.sub(r"\s+", " ", snippet.lower())[:160]
+        if norm_sig and norm_sig in seen_snippets:
+            continue
+        seen_paths.add(path_str)
+        if norm_sig:
+            seen_snippets.add(norm_sig)
         results.append(
             {
                 "path": path_str,

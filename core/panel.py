@@ -19,12 +19,19 @@ from core.memory_engine import enabled_agents
 from core.paths import SocietyPaths, load_society_config
 
 DEFAULT_BOOT_PROMPTS: dict[str, str] = {
-    "atlas": "Read GUIDE.md and ops/NOW.md. Summarize my active work focus in 2 short bullets and ask what I want to tackle first.",
+    "atlas": (
+        "Read GUIDE.md, ops/NOW.md, and .mcp.json. Summarize my active work focus in 2 short bullets, "
+        "ask what I want to tackle first, and if .mcp.json has no work integrations yet ask whether I want Bridge "
+        "to set up work connectors (Slack, Mail/Drive, Issue Tracker, Notion)."
+    ),
     "scout": "Read GUIDE.md and ops/NOW.md. Ask for my resume or target role details in 2 short bullets.",
     "penny": "Read GUIDE.md and ops/NOW.md. Ask what budget or runway numbers to review first in 2 short bullets.",
     "nirvana": "Read GUIDE.md and ops/NOW.md. Ask what topic or reading note to study next in 2 short bullets.",
     "studio": "Read GUIDE.md and ops/NOW.md. Ask what post, script, or daily learning log to draft in 2 short bullets.",
-    "bridge": "Read GUIDE.md and ops/NOW.md. Confirm CLI adapters and memory sync status in 2 short bullets and ask what to sync.",
+    "bridge": (
+        "Triggered after Atlas boots: read GUIDE.md, ops/NOW.md, and .mcp.json. Confirm CLI adapters, memory sync, "
+        "and current MCP connectors in 2 short bullets, and ask which work (Atlas) or personal integrations to wire up next."
+    ),
 }
 
 
@@ -121,7 +128,7 @@ def list_live_claude_sessions(paths: SocietyPaths, include_all: bool = False) ->
                     cwd_res = Path(cwd_raw).resolve()
                     cwd_res_str = str(cwd_res)
                     in_root = cwd_res == root_res or root_res in cwd_res.parents
-                    if cwd_res_str not in expected_by_cwd and not in_root:
+                    if cwd_res_str not in expected_by_cwd and (not in_root or not item.get("id")):
                         continue
                 except OSError:
                     continue
@@ -217,7 +224,9 @@ def launch_claude_agent_view(
 
     target_cli = detect_runtime_cli(cfg, cli)
     active = enabled_agents(cfg)
-    selected = [a for a in (agents or list(active.keys())) if a in active]
+    raw_selected = [a for a in (agents or list(active.keys())) if a in active]
+    # Ensure Atlas always boots first and Bridge triggers after Atlas.
+    selected = sorted(raw_selected, key=lambda a: (0 if a == "atlas" else (2 if a == "bridge" else 1)))
     focus_agent = focus if focus in active else (selected[0] if selected else "atlas")
 
     if any(not (paths.workspace_for(a, cfg) / "CLAUDE.md").is_file() for a in selected):

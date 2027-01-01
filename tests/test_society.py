@@ -814,6 +814,37 @@ class AgentSocietyTests(unittest.TestCase):
         q_after = json.loads(self._run_cli("query", "SecretServiceBlueprintsPipeline", "--scope", "work").stdout)
         self.assertEqual(q_after["count"], 0)
 
+        # 5. Linked external atlas CLAUDE.md/AGENTS.md list exact sibling paths + bridge startup integration trigger
+        atlas_claude_md = (existing_atlas / "CLAUDE.md").read_text(encoding="utf-8")
+        self.assertIn(str(self.paths.workspace_for("scout")), atlas_claude_md)
+        self.assertIn(str(self.paths.workspace_for("penny")), atlas_claude_md)
+        self.assertIn("Startup Integrations Prompt", atlas_claude_md)
+        self.assertIn("Bridge", atlas_claude_md)
+
+        # 6. Boot order ensures atlas launches first and bridge triggers after atlas
+        boot_order_plan = launch_claude_agent_view(
+            self.paths, agents=["bridge", "scout", "atlas"], boot_only=True, cli="claude", dry_run=True
+        )
+        ordered_names = [cmd["agent"] for cmd in boot_order_plan["boot_commands"]]
+        self.assertEqual(ordered_names, ["atlas", "scout", "bridge"])
+        self.assertIn("Bridge", boot_order_plan["boot_commands"][0]["cmd"][-1])
+        self.assertIn("Triggered after Atlas", boot_order_plan["boot_commands"][-1]["cmd"][-1])
+
+        # 7. Duplicate cross-day Markdown chunks deduplicate so distinct docs surface in query results
+        sess_dir = existing_atlas / "ops" / "sessions"
+        sess_dir.mkdir(parents=True, exist_ok=True)
+        dup_body = "# Daily Log\n\nRepeatedQuarterlyAuditParagraph stays consistent across days.\n"
+        (sess_dir / "2027-01-01.md").write_text(dup_body, encoding="utf-8")
+        (sess_dir / "2027-01-02.md").write_text(dup_body, encoding="utf-8")
+        (existing_atlas / "ops" / "distinct-audit.md").write_text(
+            "# Distinct Plan\n\nRepeatedQuarterlyAuditParagraph milestone checklist is verified here.\n",
+            encoding="utf-8",
+        )
+        q_dedup = json.loads(
+            self._run_cli("query", "RepeatedQuarterlyAuditParagraph", "--scope", "work", "--limit", "5").stdout
+        )
+        self.assertEqual(q_dedup["count"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()
