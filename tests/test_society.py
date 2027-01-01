@@ -18,6 +18,7 @@ if str(PACKAGE_ROOT) not in sys.path:
 
 from bin.society import main as society_main  # noqa: E402
 from core.cli_adapters import configure_claude_agent_view  # noqa: E402
+from core.discovery import discover_cli_context  # noqa: E402
 from core.handover import (  # noqa: E402
     BEGIN_MARKER,
     END_MARKER,
@@ -67,6 +68,8 @@ class AgentSocietyTests(unittest.TestCase):
         hook_out = claude_out["hookSpecificOutput"]
         self.assertEqual(hook_out["hookEventName"], "SessionStart")
         self.assertIn("[Onboarding Required", hook_out["additionalContext"])
+        self.assertIn("[Existing CLI Memory Discovery]", hook_out["additionalContext"])
+        self.assertIn("AskUserQuestion", hook_out["additionalContext"])
 
         pending_prompt = handle_hook(
             self.paths,
@@ -172,9 +175,79 @@ class AgentSocietyTests(unittest.TestCase):
         self.assertIn("Never mention 'Acme' in public repos, resumes, or external outputs.", rules_text)
         self.assertIn("Never expose private employer, team, or client names", rules_text)
 
+    def test_cli_memory_discovery_and_skills_across_claude_antigravity_codex(self) -> None:
+        fake_home = self.root / "fake_cli_home"
+        (fake_home / ".claude" / "projects" / "app" / "memory").mkdir(parents=True)
+        (fake_home / ".claude" / "agents").mkdir(parents=True)
+        (fake_home / ".gemini" / "config" / "plugins" / "personal-memory" / "rules").mkdir(parents=True)
+        (fake_home / ".codex").mkdir(parents=True)
+
+        (fake_home / ".claude" / "settings.json").write_text('{"model": "sonnet"}\n', encoding="utf-8")
+        (fake_home / ".claude" / "CLAUDE.md").write_text(
+            "- Name: Jordan\n- Style: Short plain bullets, outcome-first.\n",
+            encoding="utf-8",
+        )
+        fake_tok = "sk-" + "ant-api03-secretunitvalue1234567890"
+        (fake_home / ".claude" / "projects" / "app" / "memory" / "MEMORY.md").write_text(
+            f"# Active Work\n- Build API release pipeline with {fake_tok}\n\n# Personal Goals\n- Target Platform PM role\n",
+            encoding="utf-8",
+        )
+        (fake_home / ".claude" / "agents" / "reviewer.md").write_text("---\nname: reviewer\n---\n", encoding="utf-8")
+        # Secret file MUST be skipped cleanly.
+        (fake_home / ".claude" / "secrets.json").write_text('{"token": "should-never-appear"}\n', encoding="utf-8")
+
+        (fake_home / ".gemini" / "config" / "plugins" / "personal-memory" / "rules" / "AGENTS.md").write_text(
+            "# Confidentiality\n- Never mention AcmeClient in public repos.\n",
+            encoding="utf-8",
+        )
+        (fake_home / ".codex" / "config.toml").write_text(
+            'model = "gpt-5"\n[mcp_servers.private.env]\nAPI_KEY = "do-not-read"\n',
+            encoding="utf-8",
+        )
+        (fake_home / ".codex" / "AGENTS.md").write_text("- Goal: Save 20% monthly budget\n", encoding="utf-8")
+
+        report = discover_cli_context(user_home=fake_home, cwd=self.root)
+        self.assertEqual(report["detected_clis"], ["claude", "antigravity", "codex"])
+        self.assertIn("reviewer", report["existing_agents"])
+        self.assertEqual(report["suggested"]["display_name"], "Jordan")
+        self.assertTrue(any("Build API release pipeline" in t for t in report["suggested"]["work_tasks"]))
+        self.assertIn("[REDACTED_LLM_KEY]", " ".join(report["suggested"]["work_tasks"]))
+        self.assertTrue(any("Platform PM" in g for g in report["suggested"]["personal_goals"]))
+        self.assertTrue(any("AcmeClient" in c for c in report["suggested"]["confidentiality_rules"]))
+        self.assertNotIn("do-not-read", json.dumps(report))
+        self.assertNotIn("should-never-appear", json.dumps(report))
+
+        # CLI `discover --json --home <fake_home>`
+        disc_res = self._run_cli("discover", "--json", "--home", str(fake_home))
+        self.assertEqual(disc_res.returncode, 0, disc_res.stderr)
+        cli_json = json.loads(disc_res.stdout)
+        self.assertEqual(cli_json["suggested"]["display_name"], "Jordan")
+
+        # Skill entrypoints for `/interview` and `/setup`
+        for p in (
+            PACKAGE_ROOT / ".claude" / "skills" / "interview" / "SKILL.md",
+            PACKAGE_ROOT / ".claude" / "skills" / "setup" / "SKILL.md",
+            PACKAGE_ROOT / ".agents" / "skills" / "interview" / "SKILL.md",
+            PACKAGE_ROOT / ".agents" / "skills" / "setup" / "SKILL.md",
+        ):
+            self.assertTrue(p.is_file(), f"Missing skill {p}")
+
+        # Interactive option pickers honor discovered defaults and option numbers
+        with patch("builtins.input", side_effect=["", "2", "1", "1", "1", "2"]):
+            chosen, enable_av = interactive_interview(discovered=report)
+        self.assertEqual(chosen["user"]["display_name"], "Jordan")
+        self.assertEqual(chosen["user"]["communication_style"], "Concise spoken paragraphs, direct and plain.")
+        self.assertTrue(enable_av)
+
     def test_interactive_defaults_agent_view_to_no_and_tracebacks_suppressed(self) -> None:
         with patch("builtins.input", side_effect=["", "", "", "", "", ""]):
-            data, enable_av = interactive_interview()
+            data, enable_av = interactive_interview(discovered={
+                "scanned_files_count": 0,
+                "detected_clis": [],
+                "existing_agents": [],
+                "suggested": {"display_name": "Alex", "timezone": "UTC"},
+                "gaps": [],
+            })
         self.assertFalse(enable_av)
         self.assertEqual(data["user"]["communication_style"], "Short plain bullets, outcome-first.")
 
@@ -309,6 +382,8 @@ class AgentSocietyTests(unittest.TestCase):
 
         self.assertTrue((self.paths.root / ".claude" / "settings.json").is_file())
         self.assertTrue((self.paths.root / ".claude" / "agents" / "scout.md").is_file())
+        self.assertTrue((self.paths.root / ".claude" / "skills" / "interview" / "SKILL.md").is_file())
+        self.assertTrue((self.paths.root / ".agents" / "skills" / "interview" / "SKILL.md").is_file())
 
         atlas_mcp = json.loads((self.paths.workspace_for("atlas") / ".mcp.json").read_text(encoding="utf-8"))
         self.assertIn("corp-tracker", atlas_mcp["mcpServers"])

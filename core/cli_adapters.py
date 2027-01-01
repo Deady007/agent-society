@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shlex
+import shutil
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -275,6 +276,11 @@ def sync_adapters(paths: SocietyPaths) -> list[dict[str, Any]]:
         root_settings_text = json.dumps(_render_claude_settings(paths), indent=2) + "\n"
         json.loads(root_settings_text)
         (root_claude_dir / "settings.json").write_text(root_settings_text, encoding="utf-8")
+        for rel_skill_dir in (".claude/skills", ".agents/skills"):
+            src_skills = paths.package_root / rel_skill_dir
+            dst_skills = paths.root / rel_skill_dir
+            if src_skills.is_dir():
+                shutil.copytree(src_skills, dst_skills, dirs_exist_ok=True)
 
     results: list[dict[str, Any]] = []
     for agent, meta in enabled_agents(cfg).items():

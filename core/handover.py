@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any
 
 from core.cli_adapters import configure_claude_agent_view, sync_adapters
+from core.discovery import _detect_timezone as detect_local_timezone  # noqa: F401
+from core.discovery import discover_cli_context, format_discovery_summary
 from core.memory_engine import connect_db, sync_index
 from core.paths import SocietyPaths, load_society_config, save_society_config
 from core.secret_guard import find_secret_matches, redact
@@ -43,35 +45,6 @@ PERSONAL_AGENT_KEYWORDS: dict[str, tuple[str, ...]] = {
         "sync", "cli", "claude", "codex", "antigravity", "mcp", "adapter", "server",
     ),
 }
-
-
-def detect_local_timezone() -> str:
-    """Best-effort OS timezone detection without external dependencies."""
-    if os.environ.get("TZ"):
-        return os.environ["TZ"].strip()
-    tz_file = Path("/etc/timezone")
-    if tz_file.is_file():
-        val = tz_file.read_text(encoding="utf-8", errors="ignore").strip()
-        if val:
-            return val
-    localtime = Path("/etc/localtime")
-    if localtime.is_symlink():
-        parts = localtime.resolve().parts
-        if "zoneinfo" in parts:
-            idx = parts.index("zoneinfo")
-            return "/".join(parts[idx + 1 :])
-    try:
-        proc = subprocess.run(
-            ["timedatectl", "show", "-p", "Timezone", "--value"],
-            text=True,
-            capture_output=True,
-            timeout=2,
-        )
-        if proc.returncode == 0 and proc.stdout.strip():
-            return proc.stdout.strip()
-    except (OSError, subprocess.SubprocessError):
-        pass
-    return "UTC"
 
 
 def split_user_items(raw: str | None) -> list[str]:
@@ -444,11 +417,20 @@ def hydrate_society(
     return out
 
 
-def interactive_interview(defaults: dict[str, Any] | None = None) -> tuple[dict[str, Any], bool]:
-    """Run a fast 6-question setup interview (Enter accepts safe defaults)."""
+def interactive_interview(
+    defaults: dict[str, Any] | None = None,
+    discovered: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any], bool]:
+    """Run an interactive option-based 6-question setup pre-filled from detected CLI memory."""
     base = copy.deepcopy(defaults or {})
-    default_user = os.environ.get("USER") or "User"
-    detected_tz = detect_local_timezone()
+    report = discovered if discovered is not None else discover_cli_context()
+    sug = report.get("suggested") or {}
+
+    default_name = str(base.get("display_name") or sug.get("display_name") or os.environ.get("USER") or "User")
+    detected_tz = str(sug.get("timezone") or detect_local_timezone())
+    discovered_work = list(sug.get("work_tasks") or [])
+    discovered_goals = list(sug.get("personal_goals") or [])
+    discovered_conf = list(sug.get("confidentiality_rules") or [])
 
     def ask(prompt: str, default: str = "") -> str:
         suffix = f" [{default}]" if default else ""
@@ -458,32 +440,73 @@ def interactive_interview(defaults: dict[str, Any] | None = None) -> tuple[dict[
             raise EOFError("Input closed before setup finished. Use `--quick` or `--non-interactive`.") from exc
         return val or default
 
-    print("\n=== Agent Society Quick Setup (Enter accepts default; separate multiple items with ';') ===\n")
-    display_name = ask("1. Display name", str(base.get("display_name") or default_user))
-    style = ask("2. Reply style", "Short plain bullets, outcome-first.")
-    work_summary = ask("3. Work role & active task(s) (optional, separate multiple with ';')", "")
-    personal_goals = ask("4. Personal goals (career / finance / learning / content, optional, separate with ';')", "")
-    confidential = ask("5. Private employer/client names to never expose publicly (optional, separate with ';')", "")
-    av_ans = ask(
-        "6. Set Agent View as global default for all Claude projects (~/.claude/settings.json)? (y/N)",
-        "n",
-    ).lower()
-    enable_av = av_ans in {"y", "yes", "1", "true"}
+    print("\n=== Agent Society Guided Setup (Enter selects option [1]; separate multiple items with ';') ===")
+    if report.get("scanned_files_count"):
+        print(format_discovery_summary(report))
+    print()
 
-    work_items = split_user_items(work_summary)
+    display_name = ask("1. Display name", default_name)
+
+    style_choices = {
+        "1": "Short plain bullets, outcome-first.",
+        "2": "Concise spoken paragraphs, direct and plain.",
+        "3": "Detailed step-by-step walkthroughs.",
+    }
+    print("2. Reply style: [1] Short plain bullets (Default)  [2] Concise prose  [3] Detailed  (or type custom)")
+    style_pick = ask("   Choice", "1")
+    style = style_choices.get(style_pick, style_pick)
+
+    if discovered_work:
+        work_preview = "; ".join(discovered_work)
+        print(f"3. Work role & tasks: [1] Use detected ({work_preview})  [2] Skip  (or type role; task)")
+        work_raw = ask("   Choice", "1")
+        work_items = discovered_work if work_raw == "1" else ([] if work_raw == "2" else split_user_items(work_raw))
+    else:
+        work_raw = ask("3. Work role & active task(s) (optional, separate with ';')", "")
+        work_items = split_user_items(work_raw)
+
+    goal_presets = {
+        "2": ["Target next career role and update resume (scout)"],
+        "3": ["Track monthly budget and savings runway (penny)"],
+        "4": ["Organize reading notes and deep study topics (nirvana)"],
+        "5": ["Draft weekly creator posts and learnings (studio)"],
+    }
+    if discovered_goals:
+        print(f"4. Personal goals: [1] Use detected ({'; '.join(discovered_goals)})  [2] Skip  (or type goals with ';')")
+        goals_raw = ask("   Choice", "1")
+        goals_list = discovered_goals if goals_raw == "1" else ([] if goals_raw == "2" else split_user_items(goals_raw))
+    else:
+        print("4. Personal goals: [1] Skip  [2] Career  [3] Finance  [4] Study  [5] Creator  (or type custom with ';')")
+        goals_raw = ask("   Choice", "1")
+        if goals_raw == "1" or not goals_raw:
+            goals_list = []
+        elif goals_raw in goal_presets:
+            goals_list = goal_presets[goals_raw]
+        else:
+            goals_list = split_user_items(goals_raw)
+
+    conf_default_hint = f"[1] Use detected ({'; '.join(discovered_conf)})" if discovered_conf else "[1] Default privacy rule only"
+    print(f"5. Private names to hide publicly: {conf_default_hint}  (or type names with ';')")
+    conf_raw = ask("   Choice", "1")
+    conf_items = discovered_conf if conf_raw == "1" else split_user_items(conf_raw)
+
+    print("6. Global Claude Agent View for ALL Claude projects (~/.claude/settings.json)? [1] No (Default)  [2] Yes")
+    av_ans = ask("   Choice", "1").lower()
+    enable_av = av_ans in {"2", "y", "yes", "true"}
+
     data = {
         "user": {
-            "display_name": display_name or default_user,
+            "display_name": display_name or default_name,
             "timezone": detected_tz,
             "communication_style": style,
-            "confidentiality_rules": split_user_items(confidential),
+            "confidentiality_rules": conf_items,
         },
         "work": {
             "summary": "; ".join(work_items),
             "active_tasks": work_items,
         },
         "personal": {
-            "goals": split_user_items(personal_goals),
+            "goals": goals_list,
         },
         "environment": {
             "mode": "local",

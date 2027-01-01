@@ -18,6 +18,7 @@ if str(PACKAGE_ROOT) not in sys.path:
     sys.path.insert(0, str(PACKAGE_ROOT))
 
 from core.cli_adapters import configure_claude_agent_view, sync_adapters  # noqa: E402
+from core.discovery import discover_cli_context, format_discovery_summary  # noqa: E402
 from core.handover import (  # noqa: E402
     detect_local_timezone,
     hydrate_society,
@@ -345,6 +346,17 @@ def _cmd_sync_git(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_discover(args: argparse.Namespace) -> int:
+    paths = resolve_paths(args.root)
+    home = Path(args.home).expanduser().resolve() if args.home else None
+    report = discover_cli_context(user_home=home, cwd=paths.root)
+    if args.json:
+        print(json.dumps(report, indent=2, ensure_ascii=False))
+    else:
+        print(format_discovery_summary(report))
+    return 0
+
+
 def _add_profile_flags(ap: argparse.ArgumentParser) -> None:
     ap.add_argument("--server", action="store_true", help="Configure for shared Linux server CLI usage")
     ap.add_argument("--name")
@@ -428,6 +440,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("doctor", help="Validate adapters, onboarding state, and secret hygiene")
 
+    p_disc = sub.add_parser("discover", help="Analyze existing Claude/Antigravity/Codex/Git memory read-only")
+    p_disc.add_argument("--json", action="store_true", help="Print structured JSON report")
+    p_disc.add_argument("--home", help="Override user home directory for scanning")
+
     p_git = sub.add_parser("sync-git", help="Sync clean per-agent branches into a private git backup repo")
     p_git.add_argument("--repo", required=True)
     p_git.add_argument("--push", action="store_true")
@@ -456,6 +472,7 @@ def main(argv: list[str] | None = None) -> int:
         "hook": _cmd_hook,
         "run": _cmd_run,
         "doctor": _cmd_doctor,
+        "discover": _cmd_discover,
         "sync-git": _cmd_sync_git,
     }
     try:

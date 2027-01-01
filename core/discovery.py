@@ -1,0 +1,304 @@
+"""Read-only existing CLI memory and config analyzer for frictionless onboarding."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import tomllib
+from pathlib import Path
+from typing import Any
+
+from core.secret_guard import redact
+
+MAX_SCAN_FILES = 40
+MAX_FILE_BYTES = 65_536
+SKIP_NAME_RE = re.compile(r"(?i)(secret|token|credential|oauth|auth|\.env|settings\.local)")
+
+
+def _detect_timezone() -> str:
+    if os.environ.get("TZ"):
+        return os.environ["TZ"].strip()
+    tz_file = Path("/etc/timezone")
+    if tz_file.is_file():
+        val = tz_file.read_text(encoding="utf-8", errors="ignore").strip()
+        if val:
+            return val
+    localtime = Path("/etc/localtime")
+    if localtime.is_symlink():
+        parts = localtime.resolve().parts
+        if "zoneinfo" in parts:
+            idx = parts.index("zoneinfo")
+            return "/".join(parts[idx + 1 :])
+    try:
+        proc = subprocess.run(
+            ["timedatectl", "show", "-p", "Timezone", "--value"],
+            text=True,
+            capture_output=True,
+            timeout=2,
+        )
+        if proc.returncode == 0 and proc.stdout.strip():
+            return proc.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "UTC"
+
+
+def _read_safe_text(path: Path) -> str | None:
+    if not path.is_file() or SKIP_NAME_RE.search(path.name):
+        return None
+    try:
+        if path.stat().st_size > MAX_FILE_BYTES:
+            return None
+        return redact(path.read_text(encoding="utf-8", errors="ignore"))
+    except OSError:
+        return None
+
+
+def _git_user_name(cwd: Path | None) -> str:
+    try:
+        cmd = ["git"]
+        if cwd and (cwd / ".git").exists():
+            cmd.extend(["-C", str(cwd)])
+        cmd.extend(["config", "--get", "user.name"])
+        proc = subprocess.run(cmd, text=True, capture_output=True, timeout=2)
+        if proc.returncode == 0:
+            val = proc.stdout.strip()
+            if val and "@" not in val:
+                return val
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return ""
+
+
+def _add_unique(target: list[str], value: str, limit: int = 6) -> None:
+    clean = re.sub(r"\s+", " ", value).strip(" -*•\t\r\n")
+    if not clean or len(clean) < 3 or len(clean) > 140 or clean in target:
+        return
+    if len(target) < limit:
+        target.append(clean)
+
+
+def _extract_hints_from_markdown(
+    text: str,
+    names: list[str],
+    styles: list[str],
+    work_items: list[str],
+    goal_items: list[str],
+    conf_items: list[str],
+) -> None:
+    current_section = ""
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if re.match(r"^#{1,4}\s+", line):
+            current_section = line.lstrip("#").strip().lower()
+            continue
+
+        stripped = re.sub(r"^\s*[-*•]\s*", "", line)
+        cleaned = stripped.replace("*", "").replace("`", "").strip()
+        low = cleaned.lower()
+
+        m_name = re.match(r"^(?:display\s*name|name|user)\s*:\s*(.+)$", cleaned, flags=re.I)
+        if m_name:
+            cand = m_name.group(1).split("(")[0].strip()
+            if cand and "your name" not in cand.lower():
+                _add_unique(names, cand, limit=3)
+
+        m_style = re.match(r"^(?:communication\s*style|reply\s*style|style|tone)\s*:\s*(.+)$", cleaned, flags=re.I)
+        if m_style:
+            _add_unique(styles, m_style.group(1), limit=3)
+        elif any(k in low for k in ("short bullets", "plain spoken", "plain english", "concise", "direct conversation")):
+            if len(cleaned) <= 100:
+                _add_unique(styles, cleaned, limit=3)
+
+        m_role = re.match(r"^(?:role|current\s*role|job\s*title|work\s*focus|project|projects)\s*:\s*(.+)$", cleaned, flags=re.I)
+        if m_role:
+            _add_unique(work_items, m_role.group(1), limit=5)
+        elif any(k in current_section for k in ("work", "active project", "active right now", "current focus", "priority", "todo")):
+            if len(cleaned) >= 6 and not low.startswith(("updated:", "owner:", "scope:")):
+                _add_unique(work_items, cleaned, limit=5)
+
+        if any(k in current_section for k in ("goal", "personal", "career", "finance", "budget", "learning", "reading", "creator")):
+            if len(cleaned) >= 6 and not low.startswith(("updated:", "owner:", "scope:")):
+                _add_unique(goal_items, cleaned, limit=6)
+        else:
+            m_goal = re.match(r"^(?:goal|goals|career|target\s*role|finance|budget|learning|reading)\s*:\s*(.+)$", cleaned, flags=re.I)
+            if m_goal:
+                _add_unique(goal_items, m_goal.group(1), limit=6)
+
+        if any(k in current_section for k in ("confidential", "privacy", "guardrail")) or low.startswith(
+            ("never mention", "never expose", "do not expose", "keep private")
+        ):
+            _add_unique(conf_items, cleaned, limit=5)
+
+
+def discover_cli_context(
+    user_home: Path | None = None,
+    cwd: Path | None = None,
+) -> dict[str, Any]:
+    """Scan Claude, Antigravity, Codex, and Git config read-only to pre-fill onboarding context."""
+    home = (user_home or Path.home()).expanduser().resolve()
+    detected_clis: list[str] = []
+    sources: list[str] = []
+    existing_agents: list[str] = []
+
+    names: list[str] = []
+    styles: list[str] = []
+    work_items: list[str] = []
+    goal_items: list[str] = []
+    conf_items: list[str] = []
+
+    claude_dir = home / ".claude"
+    claude_meta: dict[str, Any] = {}
+    scanned = 0
+
+    def scan_md(path: Path, cli_tag: str) -> None:
+        nonlocal scanned
+        if scanned >= MAX_SCAN_FILES:
+            return
+        text = _read_safe_text(path)
+        if text is None:
+            return
+        scanned += 1
+        if cli_tag not in detected_clis:
+            detected_clis.append(cli_tag)
+        sources.append(str(path))
+        _extract_hints_from_markdown(text, names, styles, work_items, goal_items, conf_items)
+
+    # 1. Claude Code memory & settings
+    if claude_dir.is_dir():
+        claude_settings = claude_dir / "settings.json"
+        if claude_settings.is_file():
+            try:
+                loaded = json.loads(claude_settings.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    if "claude" not in detected_clis:
+                        detected_clis.append("claude")
+                    sources.append(str(claude_settings))
+                    claude_meta = {
+                        k: loaded[k]
+                        for k in ("model", "defaultToAgentsView")
+                        if k in loaded
+                    }
+            except (OSError, json.JSONDecodeError):
+                pass
+        scan_md(claude_dir / "CLAUDE.md", "claude")
+        if (claude_dir / "agents").is_dir():
+            for ag in sorted((claude_dir / "agents").glob("*.md")):
+                existing_agents.append(ag.stem)
+        projects_dir = claude_dir / "projects"
+        if projects_dir.is_dir():
+            mem_files = sorted(
+                projects_dir.glob("*/memory/*.md"),
+                key=lambda p: p.stat().st_mtime if p.exists() else 0.0,
+                reverse=True,
+            )
+            for mf in mem_files[:12]:
+                scan_md(mf, "claude")
+
+    if cwd and (cwd / "CLAUDE.local.md").is_file():
+        scan_md(cwd / "CLAUDE.local.md", "claude")
+
+    # 2. Antigravity / Gemini CLI memory & agents
+    gemini_dir = home / ".gemini"
+    if gemini_dir.is_dir():
+        scan_md(gemini_dir / "GEMINI.md", "antigravity")
+        scan_md(gemini_dir / "AGENTS.md", "antigravity")
+        pm_dir = gemini_dir / "config" / "plugins" / "personal-memory"
+        scan_md(pm_dir / "rules" / "AGENTS.md", "antigravity")
+        if (pm_dir / "memory").is_dir():
+            for mf in sorted((pm_dir / "memory").glob("*.md"))[:10]:
+                scan_md(mf, "antigravity")
+        ag_dir = gemini_dir / "config" / "agents"
+        if ag_dir.is_dir():
+            for d in sorted(ag_dir.iterdir()):
+                if d.is_dir() and (d / "agent.md").is_file():
+                    if "antigravity" not in detected_clis:
+                        detected_clis.append("antigravity")
+                    if d.name not in existing_agents:
+                        existing_agents.append(d.name)
+
+    # 3. Codex CLI instructions & safe top-level model preference (no secrets)
+    codex_dir = home / ".codex"
+    if codex_dir.is_dir():
+        scan_md(codex_dir / "AGENTS.md", "codex")
+        scan_md(codex_dir / "instructions.md", "codex")
+        codex_toml = codex_dir / "config.toml"
+        if codex_toml.is_file():
+            try:
+                parsed = tomllib.loads(codex_toml.read_text(encoding="utf-8"))
+                if "codex" not in detected_clis:
+                    detected_clis.append("codex")
+                sources.append(str(codex_toml))
+                if parsed.get("model") and "model" not in claude_meta:
+                    claude_meta["codex_model"] = parsed["model"]
+            except (OSError, tomllib.TOMLDecodeError):
+                pass
+
+    # 4. OS / Git fallback name and timezone
+    git_name = _git_user_name(cwd)
+    if git_name:
+        _add_unique(names, git_name, limit=3)
+    env_user = (os.environ.get("USER") or "").strip()
+    timezone = _detect_timezone()
+
+    suggested_name = names[0] if names else (env_user or "User")
+    suggested_style = styles[0] if styles else "Short plain bullets, outcome-first."
+
+    gaps: list[str] = []
+    if not names:
+        gaps.append("display_name")
+    if not styles:
+        gaps.append("communication_style")
+    if not work_items:
+        gaps.append("work_summary")
+    if not goal_items:
+        gaps.append("personal_goals")
+    if not conf_items:
+        gaps.append("confidentiality_rules")
+
+    return {
+        "detected_clis": detected_clis,
+        "scanned_files_count": len(sources),
+        "sources": sources[:12],
+        "existing_agents": existing_agents,
+        "claude_settings_meta": claude_meta,
+        "suggested": {
+            "display_name": suggested_name,
+            "name_from_memory": bool(names),
+            "timezone": timezone,
+            "communication_style": suggested_style,
+            "work_summary": work_items[0] if work_items else "",
+            "work_tasks": work_items[:3],
+            "personal_goals": goal_items[:5],
+            "confidentiality_rules": conf_items[:4],
+        },
+        "gaps": gaps,
+    }
+
+
+def format_discovery_summary(report: dict[str, Any]) -> str:
+    """Render a compact summary block for hooks and CLI setup prompts."""
+    s = report["suggested"]
+    clis = ", ".join(report["detected_clis"]) or "none"
+    lines = [
+        f"Detected CLI memory: {clis} ({report['scanned_files_count']} file(s) scanned)",
+        f"- Suggested Name: {s['display_name']} (Timezone: {s['timezone']})",
+        f"- Suggested Style: {s['communication_style']}",
+    ]
+    if s["work_tasks"]:
+        lines.append(f"- Found Work Hints: {'; '.join(s['work_tasks'])}")
+    if s["personal_goals"]:
+        lines.append(f"- Found Personal Goals: {'; '.join(s['personal_goals'])}")
+    if s["confidentiality_rules"]:
+        lines.append(f"- Found Privacy Rules: {'; '.join(s['confidentiality_rules'])}")
+    if report["existing_agents"]:
+        lines.append(f"- Existing Agent Definitions: {', '.join(report['existing_agents'])}")
+    if report["gaps"]:
+        lines.append(f"- Missing Context to Confirm: {', '.join(report['gaps'])}")
+    else:
+        lines.append("- Coverage: All core fields detected (quick confirmation only)")
+    return "\n".join(lines)

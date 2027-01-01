@@ -5,37 +5,45 @@ You are inside **Agent Society**, a 6-agent harness (`atlas`, `scout`, `penny`, 
 ## Zero-Repair Rule (Everything Works Out of the Box)
 
 - Python 3.11+ standard library only (`zero pip install`).
-- Claude hooks (`hookSpecificOutput.additionalContext`), Antigravity hooks (`injectSteps`), `worktree.bgIsolation: "none"`, and all `6` subagents (`.claude/agents/*.md`) are already wired and tested.
-- **Do NOT inspect tests or patch hook code.** Jump straight into the first-run setup flow below.
+- Claude hooks (`hookSpecificOutput.additionalContext`), Antigravity hooks (`injectSteps`), `worktree.bgIsolation: "none"`, `/setup` & `/interview` skills, and all `6` subagents (`.claude/agents/*.md`) are already wired and tested.
+- **Do NOT inspect tests or patch hook code.** Jump straight into the interactive onboarding flow below.
 
-## First-Run Onboarding Flow
+## First-Run Discovery & Interactive Option Flow
 
-When `config/society.json` is missing or `"onboarded": false`, ask the user these **6 short numbered questions once**:
+When `config/society.json` is missing or `"onboarded": false` (or when the user triggers `/interview` or `/setup`):
 
-1. **Name & style** (e.g., `Alex`, default `Short plain bullets`)
-2. **Work role & top 1–2 tasks** for `atlas` (`optional`, separate multiple items with `;`)
-3. **Personal goals** (career `scout`, finance `penny`, learning `nirvana`, content `studio` — `optional`, separate multiple items with `;`)
-4. **Private company/client names** that must never appear in public repos (`optional`, separate multiple items with `;`)
-5. **Set Agent View as global default for ALL Claude projects** (`defaultToAgentsView=true` in `~/.claude/settings.json`)? (`y/N`, default **No** — `./bin/society view` still opens Agent View just for this project without changing global settings)
-6. **Personal PC (`local`) or multi-user shared server (`--server`)?** (default `local`)
+1. **Analyze existing CLI context first (read-only):**
+   Use the `[Existing CLI Memory Discovery]` injected at `SessionStart`, or run:
+   ```bash
+   python3 ./bin/society.py discover --json
+   ```
+   Mention in 1 short sentence what existing CLI memory (`~/.claude`, `~/.gemini`, `~/.codex`, or `Git`) was found.
 
-As soon as they answer, run these exact commands directly (no temporary JSON or scratchpad files):
+2. **Ask with Interactive Option Pickers Under the Prompt Bar (NOT text lists):**
+   - In **Claude Code**: call **`AskUserQuestion`** so options render right below/above the input bar (just like `/settings` or `/interview`), pre-filling detected values as `(Recommended)` and allowing free-text adjustments via `"Other"`.
+   - In **Antigravity (`agy`)**: call **`ask_question`** with selectable option buttons.
+   - Confirm only what is missing or ambiguous across:
+     1) **Name & Reply Style** (defaults: detected name + `Short plain bullets, outcome-first`)
+     2) **Work Focus & Active Tasks** (`atlas`)
+     3) **Personal Goals & Private Names** (`scout` / `penny` / `nirvana` / `studio`, plus employer/client names to hide publicly)
+     4) **Global Claude Agent View Default** (`Keep global ~/.claude/settings.json untouched (Recommended)` vs `Enable Agent View globally for ALL projects`) & Host mode (`local` vs `--server`)
 
-```bash
-./bin/society init --non-interactive \
-  --name "<Name>" \
-  --style "<Style>" \
-  --work-summary "<Role>" \
-  --work-tasks "<Task 1; Task 2>" \
-  --personal-goals "<Goal 1; Goal 2>" \
-  --confidential "<Private name 1; Private name 2>"
-  # Add --enable-agent-view ONLY if user answered 'y' to Q5; add --server if Q6 is server
+3. **Save & Boot Cleanly in One Shot (Never use temp scratchpad files):**
+   Join multi-item answers with `;` so commas inside sentences stay intact:
+   ```bash
+   ./bin/society init --non-interactive \
+     --name "<Name>" \
+     --style "<Style>" \
+     --work-summary "<Role>" \
+     --work-tasks "<Task 1; Task 2>" \
+     --personal-goals "<Goal 1; Goal 2>" \
+     --confidential "<Private name 1; Private name 2>"
+     # Add --enable-agent-view ONLY if user picked global Agent View; add --server if shared server
 
-./bin/society doctor
-./bin/society view --boot-only
-```
-
-Note: Rerunning `init` or `setup` protects existing task lists (`workspaces/*/ops/NOW.md`) unless `--force` is passed.
+   ./bin/society doctor
+   ./bin/society view --boot-only
+   ```
+   Note: Rerunning `init` or `setup` protects existing task lists (`workspaces/*/ops/NOW.md`) unless `--force` is passed.
 
 Then tell the user:
 - Run **`./bin/society view`** (or `claude agents --cwd .`) to open the **Left Panel**!

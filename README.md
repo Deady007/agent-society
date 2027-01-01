@@ -1,14 +1,16 @@
 # Agent Society
 
-Portable multi-agent harness with isolated **work vs personal** workspaces, persistent **SQLite FTS5 memory**, first-run **6-question onboarding**, **CLI-to-server handover prompts**, **Claude Left-Panel Agent View**, and a **universal terminal left-panel UI** across **Claude Code (`claude`)**, **OpenAI Codex CLI (`codex`)**, **Antigravity (`agy`)**, and **shared Linux server CLIs**.
+Portable multi-agent harness with isolated **work vs personal** workspaces, persistent **SQLite FTS5 memory**, **automatic existing-CLI memory analysis**, **interactive option-picker `/interview` onboarding**, **CLI-to-server handover prompts**, **Claude Left-Panel Agent View**, and a **universal terminal left-panel UI** across **Claude Code (`claude`)**, **OpenAI Codex CLI (`codex`)**, **Antigravity (`agy`)**, and **shared Linux server CLIs**.
 
 ## 2-Step Quick Start
 
 ```bash
 git clone https://github.com/Deady007/agent-society.git
 cd agent-society
-./setup.sh            # 6 quick questions (Enter accepts defaults; global Agent View defaults to No)
+claude                # Or run `./setup.sh` in terminal; analyzes existing CLI memory & asks interactive options!
 ```
+
+Inside Claude Code, opening the repo triggers first-run discovery automatically — or type **`/interview`** / **`/setup`** anytime to get interactive option choices right under the prompt bar (`AskUserQuestion`).
 
 Then open the **left panel**:
 
@@ -20,28 +22,13 @@ Then open the **left panel**:
 ./bin/society panel
 ```
 
-Or run `claude` straight inside the cloned folder — hooks, subagents, and onboarding prompt immediately!
+## Auto-Discovery + Option-Picker Interview
 
-## For AI Assistants Setting Up This Repo (`Claude`, `Codex`, `Antigravity`)
+When setting up inside **Claude Code** or **Antigravity**:
 
-- Everything works cleanly with Python **3.11+ stdlib only** (`zero pip install`).
-- Claude hooks (`hookSpecificOutput.additionalContext`), Antigravity hooks (`injectSteps`), `worktree.bgIsolation: "none"`, and `.claude/agents/*.md` are already built and verified — **do not patch hooks or create scratchpad temp files**.
-- When `config/society.json` is missing or `"onboarded": false`, immediately ask the **6 numbered questions** in [ONBOARDING_INTERVIEW.md](prompts/ONBOARDING_INTERVIEW.md), then run:
-
-```bash
-./bin/society init --non-interactive \
-  --name "<Name>" \
-  --style "<Style>" \
-  --work-summary "<Role>" \
-  --work-tasks "<Task 1; Task 2>" \
-  --personal-goals "<Goal 1; Goal 2>" \
-  --confidential "<Private names>"
-  # Add --enable-agent-view ONLY if user chose Yes to changing global ~/.claude/settings.json
-./bin/society doctor
-./bin/society view --boot-only
-```
-
-- Tell the user to open **`./bin/society view`** (or `claude agents --cwd .`) for the Left Panel, or **`./bin/society panel`** on any shell.
+1. **Reads existing CLI context safely (read-only):** `./bin/society discover` checks non-secret Markdown and config files across `~/.claude/`, `~/.gemini/`, `~/.codex/`, and `Git` (never secret files, always scrubbing token patterns) to pre-fill your name, timezone, style, active work hints, personal goals, and existing subagents.
+2. **Prompts with native UI options instead of raw text walls:** `.claude/skills/interview/SKILL.md` (`/interview`), `.claude/skills/setup/SKILL.md` (`/setup`), and `SessionStart` hooks instruct the assistant to use `AskUserQuestion` (Claude Code) or `ask_question` (Antigravity) so you pick detected defaults or type custom answers in `Other` right below the prompt bar.
+3. **Saves in one clean command:** Joins multi-item values with `;` so commas inside sentences stay intact, writes isolated workspaces, verifies with `./bin/society doctor`, and pre-boots `view --boot-only`.
 
 ## The 6 Isolated Agents
 
@@ -57,7 +44,7 @@ Or run `claude` straight inside the cloned folder — hooks, subagents, and onbo
 ## Safety Guarantees
 
 - **Safe Reruns:** Running `setup`, `init`, or `import-handover` never overwrites an existing setup or `workspaces/*/ops/NOW.md` unless you explicitly pass `--force`.
-- **Safe Global Settings:** If `~/.claude/settings.json` has invalid JSON (for example a trailing comma), `--enable-agent-view` stops with an error instead of replacing your file.
+- **Safe Global Settings:** If `~/.claude/settings.json` has invalid JSON (for example a trailing comma), `--enable-agent-view` stops with an error instead of replacing your file. Global Agent View defaults to **No**.
 - **No Duplicate `view` Sessions:** `./bin/society view` tracks booted agents per host session so rerunning `view` does not spawn duplicates (use `--respawn` to force a fresh spawn).
 - **Clean Errors:** Common mistakes (`run` before `setup`, `view` before `setup`, `panel` without a terminal, or closed stdin) print a concise error message with no Python traceback.
 
@@ -87,7 +74,8 @@ export AGENT_SOCIETY_HOME="$HOME/.agent-society"
 
 | Command | Purpose |
 | :--- | :--- |
-| `./setup.sh` | Fast interactive setup (`--quick`, `--force`, `--server`, `--enable-agent-view`) |
+| `./bin/society discover` | Analyze existing Claude, Antigravity, Codex, and Git context read-only |
+| `./setup.sh` | Interactive option wizard (`--quick`, `--force`, `--server`, `--enable-agent-view`) |
 | `./bin/society view` | Boot background agents once and open Claude Agent View (`--boot-only`, `--respawn`) |
 | `./bin/society panel` | Open 2-pane terminal left-panel switcher (`--snapshot` for text preview) |
 | `./bin/society run --agent <name> --cli <auto\|claude\|codex\|agy>` | Open one agent directly |

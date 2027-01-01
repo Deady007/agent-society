@@ -9,6 +9,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
+from core.discovery import discover_cli_context, format_discovery_summary
 from core.paths import SocietyPaths, load_society_config
 from core.secret_guard import redact
 
@@ -282,22 +283,23 @@ def search_memory(
     return results
 
 
-def _onboarding_message(paths: SocietyPaths) -> str:
+def _onboarding_message(paths: SocietyPaths, cwd: Path | None = None) -> str:
+    report = discover_cli_context(cwd=cwd or paths.root)
+    summary = format_discovery_summary(report)
     return (
-        "[Onboarding Required — Ready for First-Time Setup]\n"
+        "[Onboarding Required — Interactive Option Interview]\n"
         "Hooks, subagents (`.claude/agents/*.md`), and `worktree.bgIsolation='none'` are ALREADY configured. "
-        "Do NOT inspect tests or patch hooks; immediately ask the user these 6 short numbered questions:\n"
-        "1. Display name & reply style (default: short plain bullets).\n"
-        "2. Work role & top 1-2 current work tasks for `atlas` (optional, separate multiple with `;`).\n"
-        "3. Personal goals across career (`scout`), finance (`penny`), learning (`nirvana`), or content (`studio`) (optional, separate multiple with `;`).\n"
-        "4. Private employer or client names that must never appear in public repos (optional, separate multiple with `;`).\n"
-        "5. Set Agent View as the global default for ALL Claude projects (~/.claude/settings.json)? (y/N, default no; `./bin/society view` opens it for this repo without changing global settings).\n"
-        "6. Is this a personal PC (`local`) or a multi-user shared server (`--server`)? (default local).\n\n"
-        "Once answered, run ONE command directly (no temp scratchpad files):\n"
-        "`./bin/society init --non-interactive --name \"...\" --style \"...\" --work-summary \"...\" "
-        "--work-tasks \"...\" --personal-goals \"...\" --confidential \"...\"` (add `--enable-agent-view` only if Q5 is yes; add `--server` if Q6 is server)\n"
+        "Do NOT inspect tests or patch hooks.\n\n"
+        f"[Existing CLI Memory Discovery]\n{summary}\n\n"
+        "HOW TO INTERVIEW THE USER:\n"
+        "- In Claude Code: use your built-in `AskUserQuestion` tool so clickable/arrow-key options appear right under the prompt bar (like `/settings` or `/interview`). Do NOT dump a raw numbered text wall in chat.\n"
+        "- In Antigravity: use `ask_question` with clickable options.\n"
+        "- Pre-fill options using the discovered context above (Recommended first) and ask ONLY about missing/unconfirmed choices (Name/Style, Work role & tasks, Personal goals & private names, and whether to set global `~/.claude/settings.json` Agent View default -> default No).\n"
+        "- Accept custom details via the picker's 'Other' option cleanly, then run ONE command:\n"
+        "  `./bin/society init --non-interactive --name \"...\" --style \"...\" --work-summary \"...\" "
+        "--work-tasks \"...\" --personal-goals \"...\" --confidential \"...\"` (add `--enable-agent-view` ONLY if user picks Yes)\n"
         "Then run `./bin/society doctor` and `./bin/society view --boot-only`.\n"
-        f"See `{paths.prompts_dir / 'ONBOARDING_INTERVIEW.md'}` or `{paths.prompts_dir / 'CLI_HANDOVER_PROMPT.md'}`."
+        f"Users can also trigger `/interview` or `/setup` anytime. Full guide: `{paths.prompts_dir / 'ONBOARDING_INTERVIEW.md'}`."
     )
 
 
@@ -356,7 +358,8 @@ def handle_hook(
     if event == "SessionStart":
         blocks: list[str] = []
         if not cfg.get("onboarded", False):
-            blocks.append(_onboarding_message(paths))
+            cwd_val = Path(str(payload["cwd"])) if payload.get("cwd") else paths.root
+            blocks.append(_onboarding_message(paths, cwd=cwd_val))
         if paths.rules_file.is_file():
             rules_text = paths.rules_file.read_text(encoding="utf-8", errors="ignore").strip()
             if rules_text:
@@ -387,9 +390,9 @@ def handle_hook(
             return format_hook_context(
                 target_client,
                 "PreInvocation",
-                "[Setup Pending] Agent Society is not initialized yet. Do not debug or patch setup files; "
-                "ask the 6 onboarding questions from `CLAUDE.md` / `prompts/ONBOARDING_INTERVIEW.md` and run "
-                "`./bin/society init --non-interactive ...` (or guide the user to run `./setup.sh`).",
+                "[Setup Pending] Agent Society is not initialized yet. Do not debug setup files or print manual question walls. "
+                "Analyze existing CLI context (`./bin/society discover`) and use `AskUserQuestion` (Claude) or `ask_question` (Antigravity) "
+                "to present interactive option choices under the prompt bar, then run `./bin/society init --non-interactive ...`.",
             )
         raw_blob = str(payload.get("prompt") or payload.get("user_prompt") or payload.get("lastUserInput") or "")
         ur_matches = re.findall(r"<USER_REQUEST>\s*(.*?)\s*</USER_REQUEST>", raw_blob, flags=re.S)
