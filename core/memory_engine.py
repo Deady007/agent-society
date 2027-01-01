@@ -15,7 +15,7 @@ from core.secret_guard import redact
 
 MAX_INDEX_FILE_BYTES = 220_000
 MAX_CHUNK_CHARS = 750
-WORK_MEMORY_FILES = {"work-projects.md", "work-rules.md", "work-board.md"}
+WORK_MEMORY_FILES = {"work-projects.md", "work-rules.md", "work-board.md", "work-room.md"}
 
 STOPWORDS = {
     "a", "about", "after", "all", "also", "an", "and", "any", "are", "as", "at",

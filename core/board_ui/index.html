@@ -1,0 +1,278 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      const saved = localStorage.getItem("agent-society-board-color-scheme");
+      if (saved === "light" || saved === "dark") {
+        document.querySelector('meta[name="color-scheme"]').content = saved;
+      }
+    } catch (_) {}
+  </script>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "./vendor/three.module.js"
+      }
+    }
+  </script>
+  <title>Agent Society 3D Notice Room | Keynote Wall</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%231d4ed8'/%3E%3Cpath d='M9 23L16 8l7 15h-3.2l-1.5-3.4h-4.6L12.2 23H9zm5.8-6.2h2.4L16 13.7l-1.2 3.1z' fill='%23ffffff'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <a href="#notesDrawerBtn" class="skip-link visually-hidden">Skip to note list controls</a>
+
+  <main class="viewport-stage" aria-label="3D empty white box notice room">
+    <canvas id="roomCanvas" aria-label="Interactive 3D notice board room. Drag to orbit, scroll to zoom, click any sticky note to read."></canvas>
+    <p id="webglFallback" class="fallback-banner" hidden>WebGL could not initialize in this browser. Use the Notes drawer below to read and edit your sticky notes.</p>
+  </main>
+
+  <!-- Minimal top-left studio pill (hidden until Ctrl is held) -->
+  <header class="room-badge hud-overlay">
+    <span class="brand-mark" aria-hidden="true">S</span>
+    <div class="badge-text">
+      <h1 class="badge-title">Agent Society 3D Room</h1>
+      <p class="badge-sub" id="boardMeta">Loading sticky notes...</p>
+    </div>
+    <button type="button" class="pill-btn" id="notesDrawerBtn" popovertarget="notesDrawer" aria-haspopup="dialog">
+      Notes Index
+    </button>
+  </header>
+
+  <!-- Minimal top-right live Squad status pill (hidden until Ctrl is held) -->
+  <aside class="squad-dock hud-overlay" aria-label="Agent conglomerate status">
+    <div class="squad-dots" id="squadDots" aria-live="polite"></div>
+    <button type="button" class="pill-btn" id="squadDrawerBtn" popovertarget="squadDrawer" aria-haspopup="dialog">
+      Squad <kbd aria-hidden="true">A</kbd>
+    </button>
+  </aside>
+
+  <!-- Focused sticky note action strip (only visible when zoomed into a sticky note & HUD shown) -->
+  <section class="focus-strip hud-overlay" id="focusStrip" aria-label="Focused sticky note actions" hidden>
+    <div class="focus-meta">
+      <span class="focus-tag" id="focusTag">KEYNOTE</span>
+      <strong class="focus-title" id="focusTitle">Selected Note</strong>
+    </div>
+    <div class="focus-actions">
+      <button type="button" class="pill-btn" id="prevNoteBtn" aria-label="Zoom to previous note">← Prev</button>
+      <button type="button" class="pill-btn" id="nextNoteBtn" aria-label="Zoom to next note">Next →</button>
+      <button type="button" class="pill-btn" id="focusFrontBtn">Bring Front <kbd aria-hidden="true">F</kbd></button>
+      <button type="button" class="pill-btn pill-primary" id="focusEditBtn">Edit <kbd aria-hidden="true">E</kbd></button>
+      <button type="button" class="pill-btn" id="focusPinBtn">Pin <kbd aria-hidden="true">P</kbd></button>
+      <button type="button" class="pill-btn pill-danger" id="focusDeleteBtn">Delete</button>
+      <button type="button" class="pill-btn" id="zoomOutStripBtn">Zoom Out <kbd aria-hidden="true">Esc</kbd></button>
+    </div>
+  </section>
+
+  <!-- Shortcut suggestions bar shown when holding Ctrl -->
+  <aside class="ctrl-hints hud-overlay" id="ctrlHints" aria-label="Keyboard shortcut suggestions">
+    <span class="hint-chip"><kbd>N</kbd> New Note</span>
+    <span class="hint-chip"><kbd>M</kbd> Move &amp; Overlap</span>
+    <span class="hint-chip"><kbd>W</kbd> Wind</span>
+    <span class="hint-chip"><kbd>L</kbd> Focus Light</span>
+    <span class="hint-chip"><kbd>B</kbd> White/Dark Box</span>
+    <span class="hint-chip"><kbd>/</kbd> Search</span>
+    <span class="hint-chip"><kbd>A</kbd> Squad</span>
+    <span class="hint-chip"><kbd>0</kbd> / <kbd>Esc</kbd> Overview</span>
+    <span class="hint-chip hint-context" id="ctrlContextHint"><kbd>Shift</kbd>+Drag Move Note</span>
+  </aside>
+
+  <!-- Compact bottom composite toolbar (shown while holding Ctrl) -->
+  <nav class="hud-dock hud-overlay" aria-label="Notice room controls">
+    <div class="hud-toolbar" role="toolbar" focusgroup="toolbar wrap" aria-label="Room actions and atmosphere effects" aria-controls="roomCanvas">
+      <div role="group" aria-label="Notes actions" class="hud-group">
+        <button type="button" class="hud-btn hud-primary" id="newNoteBtn" title="Create new sticky note (N)">+ New Note <kbd aria-hidden="true">N</kbd></button>
+        <button type="button" class="hud-btn" id="moveModeBtn" aria-pressed="false" title="Drag notes freely anywhere & overlap (M)">Move Notes <kbd aria-hidden="true">M</kbd></button>
+        <button type="button" class="hud-btn" id="zoomOutBtn" title="Zoom out to full white room (Esc)">Overview <kbd aria-hidden="true">0</kbd></button>
+        <button type="button" class="hud-btn" id="syncBtn" title="Collect notes from enabled workspaces & Notice Board">Sync Notes</button>
+      </div>
+
+      <span role="separator" aria-orientation="vertical" class="hud-sep"></span>
+
+      <div role="group" aria-label="Atmosphere effects" class="hud-group">
+        <button type="button" class="hud-btn" id="windToggleBtn" aria-pressed="true" title="Toggle breeze flutter (W)">Wind</button>
+        <button type="button" class="hud-btn" id="focusLightBtn" aria-pressed="false" title="Toggle focus spotlight cone (L)">Focus Light</button>
+        <button type="button" class="hud-btn" id="roomFinishBtn" aria-pressed="false" title="Switch empty room between White Box and Dark Studio (B)">White Box</button>
+        <button type="button" class="hud-btn" id="fxPopoverBtn" popovertarget="fxPopover" aria-haspopup="dialog" title="Fine-tune lighting and wind">FX ▾</button>
+        <button type="button" class="hud-btn" id="helpBtn" aria-label="Keyboard shortcuts" title="Shortcuts (?)">?</button>
+      </div>
+    </div>
+  </nav>
+
+  <!-- Atmosphere & Lighting Popover -->
+  <section id="fxPopover" popover="auto" class="fx-popover" aria-labelledby="fxPopoverTitle">
+    <div class="popover-head">
+      <h2 id="fxPopoverTitle">Room Atmosphere &amp; Light</h2>
+      <button type="button" class="mini-close" popovertarget="fxPopover" popovertargetaction="hide" aria-label="Close effects panel">✕</button>
+    </div>
+
+    <div class="fx-controls">
+      <label class="range-row" for="windSlider">
+        <span>Wind Breeze (<output id="windOut">42%</output>)</span>
+        <input id="windSlider" type="range" min="0" max="100" value="42">
+      </label>
+
+      <label class="range-row" for="roomLightSlider">
+        <span>Room Overhead Light (<output id="roomLightOut">82%</output>)</span>
+        <input id="roomLightSlider" type="range" min="10" max="100" value="82">
+      </label>
+
+      <label class="range-row" for="warmLampSlider">
+        <span>Key Lamp Shadows (<output id="warmLampOut">75%</output>)</span>
+        <input id="warmLampSlider" type="range" min="0" max="100" value="75">
+      </label>
+
+      <label class="check-row" for="focusSpotChk">
+        <input id="focusSpotChk" type="checkbox">
+        <span>Focus Spotlight Cone (dims room &amp; tracks active note)</span>
+      </label>
+
+      <label class="check-row" for="dustChk">
+        <input id="dustChk" type="checkbox" checked>
+        <span>Floating Air Dust Motes</span>
+      </label>
+
+      <div class="theme-row">
+        <span>Room Finish:</span>
+        <div class="seg-group" role="group" aria-label="3D Room Finish">
+          <button type="button" class="seg-btn active" data-finish="white" aria-pressed="true">White Box</button>
+          <button type="button" class="seg-btn" data-finish="dark" aria-pressed="false">Dark Studio</button>
+        </div>
+      </div>
+
+      <div class="theme-row">
+        <span>HUD Theme:</span>
+        <button type="button" class="pill-btn" id="themeBtn">Auto</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- Accessible Searchable Sticky Notes Drawer -->
+  <aside id="notesDrawer" popover="auto" class="notes-drawer" aria-labelledby="drawerTitle">
+    <div class="drawer-head">
+      <h2 id="drawerTitle">Pinned Keynotes Index</h2>
+      <button type="button" class="mini-close" popovertarget="notesDrawer" popovertargetaction="hide" aria-label="Close notes index">✕</button>
+    </div>
+    <div class="drawer-search">
+      <label for="searchInput" class="visually-hidden">Search keynotes</label>
+      <input id="searchInput" type="search" placeholder="Search sticky notes... (/)" autocomplete="off">
+    </div>
+    <p class="drawer-hint">Click any item to zoom the 3D camera straight to that sticky note.</p>
+    <ul id="drawerList" class="drawer-list" aria-label="All sticky notes"></ul>
+  </aside>
+
+  <!-- Agent Conglomerate Live Squad Monitor Drawer -->
+  <aside id="squadDrawer" popover="auto" class="notes-drawer squad-drawer" aria-labelledby="squadDrawerTitle">
+    <div class="drawer-head">
+      <h2 id="squadDrawerTitle">Agent Society Squad</h2>
+      <button type="button" class="mini-close" popovertarget="squadDrawer" popovertargetaction="hide" aria-label="Close squad monitor">✕</button>
+    </div>
+    <p class="drawer-hint" id="squadMetaHint">Enabled agents tracked across isolated workspaces.</p>
+    <div class="squad-hub-actions">
+      <button type="button" class="pill-btn pill-primary" id="copyHubCmdBtn">Copy Agent View Cmd</button>
+      <button type="button" class="pill-btn" id="refreshSquadBtn">Refresh</button>
+    </div>
+    <ul id="squadList" class="drawer-list" aria-label="Live agent squad telemetry"></ul>
+  </aside>
+
+  <!-- Add / Edit Sticky Note Modal Dialog -->
+  <dialog id="noteDialog" closedby="any" aria-labelledby="noteDialogTitle">
+    <form method="dialog" id="noteForm" class="dialog-body">
+      <div class="dialog-head">
+        <h1 id="noteDialogTitle">New Sticky Note</h1>
+        <button type="button" class="mini-close" id="closeNoteDialogBtn" aria-label="Close note editor">✕</button>
+      </div>
+
+      <div class="field-group">
+        <label for="noteTitleInput">Title</label>
+        <input id="noteTitleInput" name="title" type="text" required maxlength="120" placeholder="Short bold sticky heading" autofocus>
+      </div>
+
+      <div class="field-row">
+        <div class="field-group">
+          <label for="notePanelSelect">Wall Panel</label>
+          <select id="notePanelSelect" name="panel">
+            <option value="left">01 · Work Focus (Left Wall)</option>
+            <option value="right">02 · Personal &amp; Custom (Right Wall)</option>
+          </select>
+        </div>
+
+        <div class="field-group">
+          <label for="noteTagInput">Tag</label>
+          <input id="noteTagInput" name="tag" type="text" maxlength="24" placeholder="Work / Goal / Rule / Custom">
+        </div>
+      </div>
+
+      <fieldset class="swatch-fieldset">
+        <legend>Sticky Paper Color</legend>
+        <div class="swatch-row">
+          <label class="swatch-opt"><input type="radio" name="color" value="yellow" checked><span class="swatch-chip sw-yellow">Yellow</span></label>
+          <label class="swatch-opt"><input type="radio" name="color" value="orange"><span class="swatch-chip sw-orange">Orange</span></label>
+          <label class="swatch-opt"><input type="radio" name="color" value="red"><span class="swatch-chip sw-red">Red</span></label>
+          <label class="swatch-opt"><input type="radio" name="color" value="blue"><span class="swatch-chip sw-blue">Sky</span></label>
+          <label class="swatch-opt"><input type="radio" name="color" value="green"><span class="swatch-chip sw-green">Mint</span></label>
+          <label class="swatch-opt"><input type="radio" name="color" value="purple"><span class="swatch-chip sw-purple">Lilac</span></label>
+        </div>
+      </fieldset>
+
+      <div class="field-group">
+        <label for="noteBulletsInput">Keynotes (one short line per bullet)</label>
+        <textarea id="noteBulletsInput" name="bullets" rows="5" placeholder="First short keynote&#10;Second deadline or rule&#10;Next concrete action"></textarea>
+      </div>
+
+      <label class="check-row" for="notePinnedInput">
+        <input id="notePinnedInput" name="pinned" type="checkbox">
+        <span>Pin to top row</span>
+      </label>
+
+      <div class="dialog-actions">
+        <button type="submit" value="cancel" class="pill-btn" formnovalidate>Cancel</button>
+        <button type="submit" value="save" class="pill-btn pill-primary" id="saveNoteBtn">Save Sticky</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Delete Confirm Modal Dialog -->
+  <dialog id="confirmDialog" closedby="any" aria-labelledby="confirmTitle">
+    <form method="dialog" class="dialog-body">
+      <h1 id="confirmTitle">Remove this sticky note?</h1>
+      <p id="confirmMessage" class="confirm-copy">This removes the sticky note from the 3D wall and Notice Board.</p>
+      <div class="dialog-actions">
+        <button type="submit" value="delete" class="pill-btn pill-danger">Remove Note</button>
+        <button type="submit" value="cancel" class="pill-btn" autofocus>Keep It</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Shortcuts Help Modal Dialog -->
+  <dialog id="helpDialog" closedby="any" aria-labelledby="helpTitle">
+    <div class="dialog-body">
+      <div class="dialog-head">
+        <h1 id="helpTitle">3D White Room Controls</h1>
+        <button type="button" class="mini-close" id="closeHelpBtn" aria-label="Close shortcuts">✕</button>
+      </div>
+      <ul class="shortcut-list">
+        <li><strong>Hold <kbd>Ctrl</kbd>:</strong> Reveal HUD toolbar and live shortcut suggestions</li>
+        <li><strong>Click a sticky note:</strong> Zoom smoothly straight up to read it</li>
+        <li><strong><kbd>M</kbd> or <kbd>Shift</kbd> + Drag:</strong> Place or overlap notes anywhere on the wall</li>
+        <li><strong>Click active note again (or <kbd>E</kbd>):</strong> Edit · <kbd>P</kbd> Pin · <kbd>F</kbd> Bring Front · <kbd>Del</kbd> Delete</li>
+        <li><strong>Drag empty space / Scroll:</strong> Orbit &amp; zoom inside the 3D white box room</li>
+        <li><strong>Click room wall or <kbd>Esc</kbd> / <kbd>0</kbd>:</strong> Zoom out to full room view</li>
+        <li><kbd>←</kbd> / <kbd>→</kbd> Step notes · <kbd>N</kbd> New · <kbd>W</kbd> Wind · <kbd>L</kbd> Spotlight · <kbd>B</kbd> Room · <kbd>/</kbd> Search</li>
+      </ul>
+      <form method="dialog" class="dialog-actions">
+        <button type="submit" value="close" class="pill-btn pill-primary" autofocus>Got it</button>
+      </form>
+    </div>
+  </dialog>
+
+  <div class="toast-slot" aria-live="polite" id="toastSlot"></div>
+  <div class="visually-hidden" aria-live="polite" id="srAnnouncer"></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>

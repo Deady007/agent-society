@@ -12,6 +12,7 @@ Agent Society detects the active CLI from environment variables (`ANTIGRAVITY_*`
 | **MCP Config** | `.mcp.json` / `.agents/mcp_config.json` (gitignored) | `.mcp.json` (gitignored) | `.codex/config.toml` (gitignored) | Env-scoped MCP registry |
 | **Slash Workflows** | `/dashboard`, `/board`, `/tasks`, `/integrations` | `/dashboard`, `/board`, `/tasks`, `/integrations` | `.agents/skills/` prompts | `./bin/society dash\|board\|tasks` |
 | **Agent Side View** | `./bin/society view --cli agy` (`agy agentview` / `Alt+[` / `agy --hub`) | `./bin/society view --split` (`tmux`) or `view` (`Space` peek) or `hub` | `./bin/society panel --cli codex` or `./bin/society dash` | `./bin/society dash` / `panel` / `hub` |
+| **3D Notice Room** | `./bin/society room` (`:4747`, Squad dock links `agy agentview`) | `./bin/society room` (`:4747`, Squad dock links `view --split`) | `./bin/society room --snapshot` | `./bin/society room` (forward `:4747` over SSH) |
 | **Interactive Questions** | `ask_question` picker UI | `AskUserQuestion` picker UI | Numbered option wizard (`./setup.sh`) | Numbered option wizard (`./setup.sh`) |
 
 ## Antigravity (`agy`) Specifics

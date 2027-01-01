@@ -16,6 +16,7 @@ from core.discovery import _detect_timezone as detect_local_timezone  # noqa: F4
 from core.discovery import discover_cli_context, format_discovery_summary
 from core.memory_engine import connect_db, sync_index
 from core.paths import SocietyPaths, load_society_config, save_society_config
+from core.room import collect_setup_notes
 from core.secret_guard import find_secret_matches, redact
 
 BEGIN_MARKER = "--- BEGIN AGENT SOCIETY HANDOVER ---"
@@ -437,6 +438,8 @@ def hydrate_society(
         else []
     )
 
+    room_board = collect_setup_notes(paths, cfg=cfg, handover=handover, reindex=False)
+
     con = connect_db(paths.db_path)
     try:
         index_stats = sync_index(con, paths, cfg)
@@ -448,6 +451,7 @@ def hydrate_society(
         "root": str(paths.root),
         "enabled_agents": [a for a, m in cfg["agents"].items() if m.get("enabled", True)],
         "adapters": adapter_summary,
+        "board_room": {"notes_count": len(room_board.get("notes") or []), "port_default": 4747},
         "index": index_stats,
     }
     if claude_settings_path:

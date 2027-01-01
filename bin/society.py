@@ -45,6 +45,7 @@ from core.hub import serve_hub  # noqa: E402
 from core.memory_engine import allowed_scopes_for_agent, connect_db, handle_hook, search_memory, sync_index  # noqa: E402
 from core.panel import detect_runtime_cli, launch_claude_agent_view, render_panel_snapshot, run_terminal_panel  # noqa: E402
 from core.paths import load_society_config, resolve_paths  # noqa: E402
+from core.room import collect_setup_notes, filter_room_board, load_room_board, render_room_snapshot, serve_room  # noqa: E402
 from core.secret_guard import scan_tree_for_secrets  # noqa: E402
 from core.sync_git import sync_branches  # noqa: E402
 
@@ -182,9 +183,9 @@ def _cmd_setup(args: argparse.Namespace) -> int:
     if not args.quick:
         print("\nNext steps:")
         print("  - CLI-adaptive Agent View (agy / claude / panel): ./bin/society view")
-        print("  - Antigravity native Agent View / Web Hub:       ./bin/society view --cli agy  |  agy --hub")
-        print("  - Permanent tmux split view (Claude):            ./bin/society view --split")
-        print("  - Link an extra repo to an agent:                ./bin/society link --agent atlas --repo <path>")
+        print("  - 3D Notice Board Room (http://127.0.0.1:4747):  ./bin/society room")
+        print("  - Built-in 4-Tab Web Hub (http://127.0.0.1:4410): ./bin/society hub")
+        print("  - Terminal Keyboard Dashboard:                   ./bin/society dash")
     return 0
 
 
@@ -290,6 +291,23 @@ def _cmd_hub(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_room(args: argparse.Namespace) -> int:
+    paths = resolve_paths(args.root)
+    cfg = load_society_config(paths)
+    if args.sync:
+        board = collect_setup_notes(paths, cfg=cfg, reindex=True)
+        print(json.dumps(filter_room_board(board, scope=args.scope), indent=2))
+        return 0
+    if args.json:
+        print(json.dumps(filter_room_board(load_room_board(paths, cfg=cfg), scope=args.scope), indent=2))
+        return 0
+    if args.snapshot:
+        print(render_room_snapshot(paths, scope=args.scope))
+        return 0
+    serve_room(paths, host=args.host, port=args.port, scope=args.scope)
+    return 0
+
+
 def _cmd_dash(args: argparse.Namespace) -> int:
     paths = resolve_paths(args.root)
     if args.snapshot or args.json:
@@ -356,22 +374,29 @@ def _cmd_board(args: argparse.Namespace) -> int:
             body=args.body or "",
             cfg=cfg,
         )
+        collect_setup_notes(paths, cfg=cfg, reindex=True)
         print(json.dumps(created, indent=2))
         return 0
     if args.move:
         moved = update_notice(paths, args.move, category=args.category, cfg=cfg)
+        collect_setup_notes(paths, cfg=cfg, reindex=True)
         print(json.dumps(moved, indent=2))
         return 0
     if args.done:
         done_item = update_notice(paths, args.done, status="done", cfg=cfg)
+        collect_setup_notes(paths, cfg=cfg, reindex=True)
         print(json.dumps(done_item, indent=2))
         return 0
     if args.promote:
         promoted = promote_notice_to_task(paths, args.promote, cfg=cfg)
+        collect_setup_notes(paths, cfg=cfg, reindex=True)
         print(json.dumps(promoted, indent=2))
         return 0
     if args.sync:
-        print(json.dumps(sync_board_markdown(paths, cfg=cfg), indent=2))
+        out_sync = sync_board_markdown(paths, cfg=cfg)
+        room_synced = collect_setup_notes(paths, cfg=cfg, reindex=True)
+        out_sync["room_notes"] = len(room_synced.get("notes") or [])
+        print(json.dumps(out_sync, indent=2))
         return 0
     if args.json:
         print(
@@ -547,9 +572,10 @@ def _cmd_doctor(args: argparse.Namespace) -> int:
 
 
 def _save_and_refresh_links(paths: Any, cfg: dict[str, Any], *, no_inherit_skills: bool) -> tuple[dict[str, Any], dict[str, int]]:
-    """Persist society.json, re-sync CLI adapters, and incrementally update the FTS5 index."""
+    """Persist society.json, re-sync CLI adapters, refresh 3D Room keynotes, and update FTS5."""
     paths.society_config.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
     sync_summary = sync_adapters(paths, inherit_skills=not no_inherit_skills)
+    collect_setup_notes(paths, cfg=cfg, reindex=False)
     con = connect_db(paths.db_path)
     try:
         idx_stats = sync_index(con, paths, cfg)
@@ -799,6 +825,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_hub.add_argument("--host", default="127.0.0.1")
     p_hub.add_argument("--port", type=int, default=4410)
 
+    p_room = sub.add_parser("room", aliases=["3d", "wall"], help="Start 3D White-Box Notice Board Room Web UI (default :4747)")
+    p_room.add_argument("--host", default="127.0.0.1")
+    p_room.add_argument("--port", type=int, default=4747)
+    p_room.add_argument("--scope", choices=["all", "work", "personal"], default="all")
+    p_room.add_argument("--sync", action="store_true", help="Collect setup & workspace notes into the 3D Room store and exit")
+    p_room.add_argument("--snapshot", action="store_true", help="Print 3D Room sticky notes summary")
+    p_room.add_argument("--json", action="store_true", help="Print 3D Room JSON payload")
+
     p_dash = sub.add_parser("dash", aliases=["dashboard"], help="Open inbuilt TUI dashboard (Overview, Tasks, Notice Board, Bridge)")
     p_dash.add_argument("--scope", choices=["all", "work", "personal"], default="all")
     p_dash.add_argument("--snapshot", action="store_true", help="Print non-interactive dashboard summary")
@@ -890,6 +924,9 @@ def main(argv: list[str] | None = None) -> int:
         "agent-view": _cmd_view,
         "panel": _cmd_panel,
         "hub": _cmd_hub,
+        "room": _cmd_room,
+        "3d": _cmd_room,
+        "wall": _cmd_room,
         "dash": _cmd_dash,
         "dashboard": _cmd_dash,
         "tasks": _cmd_tasks,

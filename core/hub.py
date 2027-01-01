@@ -246,6 +246,7 @@ _HTML_PAGE = """<!doctype html>
         <button class="tab" onclick="setTab(1)">[2] Tasklist</button>
         <button class="tab" onclick="setTab(2)">[3] Notice Board</button>
         <button class="tab" onclick="setTab(3)">[4] Memory &amp; Bridge</button>
+        <a class="tab" href="http://127.0.0.1:4747" target="_blank" rel="noopener" style="text-decoration:none" title="Start with: ./bin/society room">3D Room (:4747) ↗</a>
       </div>
     </div>
     <div id="skills"></div>
@@ -271,7 +272,7 @@ _HTML_PAGE = """<!doctype html>
 
     <section class="view" id="tab-2">
       <div class="card">
-        <h3>Pin to Notice Board (Isolated by Work vs Personal)</h3>
+        <h3>Pin to Notice Board (Isolated by Work vs Personal · 3D Room: <code>./bin/society room</code> on :4747)</h3>
         <div class="inline-form">
           <input id="note-title" class="grow" placeholder="Title or reminder..." />
           <select id="note-owner"></select>

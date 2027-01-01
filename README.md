@@ -55,6 +55,7 @@ Pick the row matching your environment:
 | **Antigravity Native** | `./bin/society view --cli agy` *(or press `Alt + [` inside `agy`)* | Native `agy agentview` (`--split` opens `agy --hub`) |
 | **Claude Tmux Split** | `./bin/society view --split --focus atlas` | Pinned agent sidebar on left + live chat on right |
 | **Claude Native List** | `./bin/society view` | Agent list (`Space` peek panel, `Enter` full chat) |
+| **3D Notice Board Room** | `./bin/society room` | Interactive 3D sticky-note room on `http://127.0.0.1:4747` (populated during setup) |
 | **4-Tab Web Dashboard** | `./bin/society hub` | Browser UI at `http://127.0.0.1:4410` (Overview, Tasks, Notice Board, Bridge) |
 | **Terminal TUI Dashboard** | `./bin/society dash` | Keyboard dashboard over raw SSH or Codex (`1–4` tabs, `a` add, `x` toggle, `p` promote) |
 
@@ -82,6 +83,7 @@ Pick the row matching your environment:
 | `/tasks` | Chat (`agy` / `claude`) | List, add, complete, or reopen `ops/NOW.md` checkboxes |
 | `/integrations` | Chat (`agy` / `claude`) | Check work vs personal MCP connectors without exposing secrets |
 | `1–4`, `/` | Web Hub (`:4410`) | Switch dashboard tabs (`1–4`) or jump to scoped FTS5 search (`/`) |
+| `Ctrl`, `N`, `L`, `M`, `B`, `W`, `A` | 3D Room (`:4747`) | Reveal HUD (`Ctrl`), new note (`N`), cursor/auto-lock spotlight (`L`), drag (`M`), dark box (`B`), wind (`W`), squad (`A`) |
 | `a`, `x`, `m`, `p`, `f`, `q` | Terminal (`dash`) | Add item, mark done, move column, promote card to task, filter scope, quit |
 
 ---
@@ -90,14 +92,14 @@ Pick the row matching your environment:
 
 Check off each verification point after setup:
 
-- [ ] **1. Unit test suite** passes cleanly (`14/14` tests)
+- [ ] **1. Unit test suite** passes cleanly (`15/15` tests)
 - [ ] **2. Health check (`doctor`)** reports zero missing adapters and zero leaked secrets
 - [ ] **3. Built-in dashboard (`dash --snapshot`)** lists enabled workspaces, open tasks, and MCP counts
-- [ ] **4. Notice Board isolation (`board` + `query`)** keeps `work` pins hidden from `personal` scope
+- [ ] **4. 3D Notice Room & isolation (`room`, `board`, `query`)** populates setup notes and hides `work` cards from `personal` scope
 - [ ] **5. Tasklist sync (`tasks`)** adds and toggles checkboxes in `ops/NOW.md`
 - [ ] **6. Integrations & repo links (`integrations`, `link --list`)** show connectors without leaking tokens
 - [ ] **7. CLI-adaptive view & boot order (`view --dry-run`)** matches `agy` or `claude` (`atlas` first, `bridge` last)
-- [ ] **8. Slash commands & Web Hub** open cleanly and switch tabs across scopes
+- [ ] **8. Slash commands, 3D Room & Web Hub** open cleanly across scopes
 
 ### Run & Verify Each Output
 
@@ -105,7 +107,7 @@ Check off each verification point after setup:
 ```bash
 python3 -m unittest discover -s tests -p "test_*.py" -v
 ```
-> **Expected:** `Ran 14 tests ... OK` with zero failures or errors.
+> **Expected:** `Ran 15 tests ... OK` with zero failures or errors.
 
 #### 2. Adapter, Skill & Secret Check
 ```bash
@@ -119,14 +121,15 @@ python3 -m unittest discover -s tests -p "test_*.py" -v
 ```
 > **Expected:** Prints `=== AGENT SOCIETY DASHBOARD ... ===` with agent rows, open task counts, active Notice Board pins, and Bridge MCP counts.
 
-#### 4. Notice Board & Work-vs-Personal Isolation
+#### 4. 3D Notice Room & Work-vs-Personal Isolation
 ```bash
+./bin/society room --snapshot
 ./bin/society board --add --title "Verify release checklist" --category urgent --owner atlas
 ./bin/society query "Verify release checklist" --scope personal
 ./bin/society query "Verify release checklist" --scope work
 ./bin/society board --done <pin_id>
 ```
-> **Expected:** `--scope personal` returns `"count": 0`, `--scope work` returns `"count": 1`, and `--done <pin_id>` archives the test pin.
+> **Expected:** Setup-collected sticky notes appear in `room --snapshot`, `--scope personal` returns `"count": 0`, `--scope work` returns `"count": 1`, and `--done <pin_id>` clears the test pin.
 
 #### 5. Tasklist Sync (`ops/NOW.md`)
 ```bash
@@ -149,11 +152,12 @@ python3 -m unittest discover -s tests -p "test_*.py" -v
 ```
 > **Expected:** Resolves `"view_command": ["agy", "agentview"]` under Antigravity, or boots `atlas` first and `bridge` last under Claude Code.
 
-#### 8. Web Hub & Slash Commands
+#### 8. 3D Notice Board Room, Web Hub & Slash Commands
 ```bash
-./bin/society hub
+./bin/society room --port 4747     # 3D sticky-note room
+./bin/society hub --port 4410      # 4-tab web dashboard
 ```
-> **Expected:** Serves the 4-tab dashboard at `http://127.0.0.1:4410`, and `/dashboard`, `/board`, `/tasks`, `/integrations` respond within their workspace scope.
+> **Expected:** Browser loads the 3D Notice Room on `:4747` (hold `Ctrl` for HUD, press `L` for Focus Light), the 4-tab dashboard on `:4410`, and `/dashboard`, `/board`, `/tasks`, `/integrations` respond inside any chat.
 
 ---
 
@@ -170,6 +174,7 @@ python3 -m unittest discover -s tests -p "test_*.py" -v
 | Command | Purpose |
 | :--- | :--- |
 | `./bin/society discover` | Analyze existing CLI context and sibling repos read-only |
+| `./bin/society room` | Launch the 3D White-Box Notice Board Room (`http://127.0.0.1:4747`, `--sync`, `--snapshot`) |
 | `./bin/society link` / `unlink` | Attach `--primary` existing workspace or extra `referenced_repos` |
 | `./bin/society tasks` / `board` | Manage `ops/NOW.md` tasks and scoped Notice Board cards |
 | `./bin/society integrations` | Show `work` vs `personal` Bridge MCP status |

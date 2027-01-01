@@ -23,6 +23,9 @@ agent-society/
 │   ├── cli_adapters.py         # Generates CLAUDE.md, AGENTS.md, GEMINI/agy configs, .mcp.json, .codex/config.toml
 │   ├── handover.py             # First-run wizard, CLI-to-server handover parser, workspace hydration
 │   ├── panel.py                # CLI-aware view launcher (agy agentview / claude agents / tmux --split / curses TUI)
+│   ├── board.py                # Unified ops/NOW.md tasklist, scoped Notice Board, and curses dashboard
+│   ├── room.py                 # 3D White-Box Notice Board Room server & setup note collector (:4747)
+│   ├── board_ui/               # Three.js interactive 3D white-box sticky-note room assets
 │   ├── hub.py                  # Browser Side Agent View Web UI (`./bin/society hub`)
 │   ├── secret_guard.py         # Regex scanner & redactor for API keys and tokens
 │   └── sync_git.py             # Per-agent branch mirror for private context backup repos
@@ -37,7 +40,7 @@ agent-society/
 
 Every indexed document chunk carries a `scope` column in `chunks_fts`:
 - `shared_personal`: `state/RULES.md`, `state/memory/user-profile.md`
-- `work_memory`: `state/memory/work-projects.md`
+- `work_memory`: `state/memory/work-projects.md`, `state/memory/work-board.md`, `state/memory/work-room.md`
 - `<agent>`: Markdown under each enabled agent's workspace (`ops/`, `projects/`, `library/`, etc.) and its `referenced_repos` (`README.md`, `docs/`, Markdown notes).
 
 When querying or firing `PreInvocation` / `UserPromptSubmit`:

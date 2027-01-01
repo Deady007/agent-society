@@ -30,6 +30,15 @@ from core.hub import _run_quick_action, build_hub_state  # noqa: E402
 from core.memory_engine import allowed_scopes_for_agent, connect_db, handle_hook, search_memory  # noqa: E402
 from core.panel import detect_runtime_cli, launch_claude_agent_view, render_panel_snapshot  # noqa: E402
 from core.paths import load_society_config, resolve_paths  # noqa: E402
+from core.room import (  # noqa: E402
+    collect_setup_notes,
+    collect_squad_state,
+    create_room_note,
+    delete_room_note,
+    filter_room_board,
+    load_room_board,
+    update_room_note,
+)
 
 _CLI_ENV_PREFIXES = ("ANTIGRAVITY_", "AGY_", "GEMINI_CLI", "CLAUDECODE", "CLAUDE_CODE_", "CODEX_")
 
@@ -900,7 +909,8 @@ class AgentSocietyTests(unittest.TestCase):
         q_pers = json.loads(self._run_cli("query", "WorkBlockerPin", "--scope", "personal").stdout)
         self.assertEqual(q_pers["count"], 0)
         q_work = json.loads(self._run_cli("query", "WorkBlockerPin", "--scope", "work").stdout)
-        self.assertEqual(q_work["count"], 1)
+        self.assertGreaterEqual(q_work["count"], 1)
+        self.assertTrue(all(h["scope"] == "work_memory" for h in q_work["hits"]))
 
         # Move + promote notice into owner ops/NOW.md
         moved = json.loads(self._run_cli("board", "--move", n_pers["id"], "--category", "decisions").stdout)
@@ -946,6 +956,95 @@ class AgentSocietyTests(unittest.TestCase):
         self.assertNotEqual(bad_dash.returncode, 0)
         self.assertIn("terminal TTY", bad_dash.stderr)
         self.assertNotIn("Traceback", bad_dash.stderr)
+
+    def test_3d_notice_room_setup_collection_isolation_and_crud(self) -> None:
+        secret_work = "xoxb" + "-5544332211-roomtoken"
+        res = self._run_cli(
+            "init",
+            "--non-interactive",
+            "--cli",
+            "agy",
+            "--name",
+            "Sam",
+            "--work-summary",
+            "PlatformReleaseQ1",
+            "--work-tasks",
+            f"Finalize Q1 checklist {secret_work}",
+            "--personal-goals",
+            "Land Senior PO Role; Save 30% Monthly",
+            "--confidential",
+            "StealthClient",
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        init_json = json.loads(res.stdout)
+        self.assertGreaterEqual(init_json["board_room"]["notes_count"], 6)
+
+        # 3D Room assets including updated scene3d.js cursor/auto-lock spotlight exist
+        scene_js = (PACKAGE_ROOT / "core" / "board_ui" / "scene3d.js").read_text(encoding="utf-8")
+        self.assertIn("_updateCursorSpotTarget", scene_js)
+        self.assertIn("const goal = spotEntry", scene_js)
+        self.assertTrue((PACKAGE_ROOT / "core" / "board_ui" / "vendor" / "three.module.js").is_file())
+
+        # Verify setup auto-collected sticky notes, scrubbed tokens, and isolated work vs personal lanes
+        all_room = load_room_board(self.paths)
+        ids = {n["id"] for n in all_room["notes"]}
+        self.assertIn("setup-work-focus", ids)
+        self.assertIn("setup-privacy-rules", ids)
+        self.assertIn("setup-scout", ids)
+        self.assertIn("setup-penny", ids)
+        work_note = next(n for n in all_room["notes"] if n["id"] == "setup-work-focus")
+        self.assertIn("[REDACTED_SLACK_TOKEN]", " ".join(work_note["bullets"]))
+
+        # Strict personal isolation: work notes & privacy rules are stripped in scope=personal
+        pers_room = filter_room_board(all_room, scope="personal")
+        self.assertFalse(any(n["scope"] == "work" for n in pers_room["notes"]))
+        self.assertFalse(any("PlatformReleaseQ1" in " ".join(n["bullets"]) for n in pers_room["notes"]))
+        q_pers = json.loads(self._run_cli("query", "PlatformReleaseQ1", "--scope", "personal").stdout)
+        self.assertEqual(q_pers["count"], 0)
+        q_work = json.loads(self._run_cli("query", "PlatformReleaseQ1", "--scope", "work").stdout)
+        self.assertEqual(q_work["count"], 1)
+
+        # Create custom note, drag/move (update x/y/rot), verify re-sync preserves custom note & moved auto slot
+        created, _ = create_room_note(
+            self.paths,
+            {"title": "Custom Strategy Sticky", "panel": "right", "color": "blue", "bullets": ["Line 1"]},
+            scope="personal",
+        )
+        moved_work, _ = update_room_note(
+            self.paths,
+            "setup-work-focus",
+            {"x": -1.25, "y": 0.95, "markCustom": False},
+            scope="work",
+        )
+        self.assertEqual(moved_work["x"], -1.25)
+
+        collect_setup_notes(self.paths, reindex=True)
+        after_sync = load_room_board(self.paths)
+        kept_custom = next((n for n in after_sync["notes"] if n["id"] == created["id"]), None)
+        kept_work = next(n for n in after_sync["notes"] if n["id"] == "setup-work-focus")
+        self.assertIsNotNone(kept_custom)
+        self.assertEqual(kept_work["x"], -1.25)
+        self.assertEqual(kept_work["y"], 0.95)
+
+        # Scope boundary: personal caller cannot delete work note
+        with self.assertRaises(PermissionError):
+            delete_room_note(self.paths, "setup-work-focus", scope="personal")
+        after_del = delete_room_note(self.paths, created["id"], scope="all")
+        self.assertFalse(any(n["id"] == created["id"] for n in after_del["notes"]))
+
+        # Live squad status & CLI snapshot/json/sync
+        squad = collect_squad_state(self.paths)
+        self.assertEqual(squad["hubCommand"], "agy agentview")
+        self.assertEqual(len(squad["agents"]), 6)
+
+        snap = self._run_cli("room", "--snapshot", "--scope", "personal")
+        self.assertEqual(snap.returncode, 0, snap.stderr)
+        self.assertIn("3D Notice Room (scope=personal", snap.stdout)
+        self.assertNotIn("PlatformReleaseQ1", snap.stdout)
+
+        sync_cli = self._run_cli("room", "--sync")
+        self.assertEqual(sync_cli.returncode, 0, sync_cli.stderr)
+        self.assertGreaterEqual(len(json.loads(sync_cli.stdout)["notes"]), 6)
 
 
 if __name__ == "__main__":
