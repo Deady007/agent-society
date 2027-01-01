@@ -205,9 +205,16 @@ class AgentSocietyTests(unittest.TestCase):
             encoding="utf-8",
         )
         (fake_home / ".codex" / "AGENTS.md").write_text("- Goal: Save 20% monthly budget\n", encoding="utf-8")
+        # Also simulate an existing sibling workspace (e.g. ~/atlas) synced from another desktop.
+        (fake_home / "atlas" / "ops").mkdir(parents=True)
+        (fake_home / "atlas" / "ops" / "NOW.md").write_text(
+            "# Active Work\n- Prepare weekly stakeholder deck\n",
+            encoding="utf-8",
+        )
 
         report = discover_cli_context(user_home=fake_home, cwd=self.root)
-        self.assertEqual(report["detected_clis"], ["claude", "antigravity", "codex"])
+        self.assertEqual(report["detected_clis"], ["claude", "antigravity", "codex", "workspace"])
+        self.assertTrue(any("Prepare weekly stakeholder deck" in t for t in report["suggested"]["work_tasks"]))
         self.assertIn("reviewer", report["existing_agents"])
         self.assertEqual(report["suggested"]["display_name"], "Jordan")
         self.assertTrue(any("Build API release pipeline" in t for t in report["suggested"]["work_tasks"]))

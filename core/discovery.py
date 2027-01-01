@@ -238,7 +238,19 @@ def discover_cli_context(
             except (OSError, tomllib.TOMLDecodeError):
                 pass
 
-    # 4. OS / Git fallback name and timezone
+    # 4. Existing sibling agent workspaces in home dir (e.g., ~/atlas, ~/scout synced from another PC)
+    for sib in ("atlas", "scout", "penny", "nirvana", "studio", "bridge"):
+        sib_dir = home / sib
+        if not sib_dir.is_dir():
+            continue
+        if cwd and sib_dir.resolve() == cwd.resolve():
+            continue
+        for cand_name in ("GEMINI.md", "GUIDE.md", "ops/NOW.md"):
+            cand_path = sib_dir / cand_name
+            if cand_path.is_file():
+                scan_md(cand_path, "workspace")
+
+    # 5. OS / Git fallback name and timezone
     git_name = _git_user_name(cwd)
     if git_name:
         _add_unique(names, git_name, limit=3)

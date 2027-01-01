@@ -18,8 +18,8 @@ Read `suggested` and `gaps` from the output cleanly (secrets are already filtere
 ## Step 2: Ask Missing Choices With Interactive Options Under the Prompt Bar
 
 - **DO NOT print a numbered wall of text questions.**
-- In **Claude Code**, call **`AskUserQuestion`**.
-- In **Antigravity (`agy`)**, call **`ask_question`**.
+- In **Claude Code**, call **`AskUserQuestion`** once with up to 4 compact questions so selectable tabs appear right under the prompt bar (with `Other` enabled automatically).
+- In **Antigravity (`agy`)**, call **`ask_question`** with clickable option buttons.
 - Pre-populate options dynamically using `suggested` (putting the detected value first marked `(Recommended)` so pressing Enter confirms fast; Claude Code automatically gives the user `"Other"` for custom edits!).
 
 Ask across clean compact options:
